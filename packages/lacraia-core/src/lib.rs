@@ -897,10 +897,7 @@ pub fn is_musicbrainz_validated(track_id: &str) -> bool {
         return !suffix.is_empty();
     }
     // Suporte a UUID canônico do MusicBrainz (36 caracteres hexadecimais com 4 hífens)
-    if clean.len() == 36 && uuid::Uuid::parse_str(clean).is_ok() {
-        return true;
-    }
-    false
+    clean.len() == 36 && uuid::Uuid::parse_str(clean).is_ok()
 }
 
 pub async fn handle_queue_append(

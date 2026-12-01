@@ -25,11 +25,7 @@ pub fn is_title_clean(title: &str, seed_title: &str) -> bool {
     }
 
     // Remix handling: allowed only if seed explicitly contains "remix"
-    if title_lower.contains("remix") && !seed_lower.contains("remix") {
-        return false;
-    }
-
-    true
+    !(title_lower.contains("remix") && !seed_lower.contains("remix"))
 }
 
 /// Strips common diacritics and converts to ASCII lowercase.
