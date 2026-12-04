@@ -54,10 +54,12 @@ jobs:
           fi
 
   deploy-banca:
-    name: "Build & Publish La Craia Multiarch to Banca"
+    name: "Build La Craia Multiarch for Banca"
     runs-on: ubuntu-latest
     needs: [test]
     if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
     container:
       image: gambi.2lp.in/lumen/gost-ci-cross:latest
     env:
@@ -144,21 +146,21 @@ jobs:
           sha256sum * > SHA256SUMS
           cd "$GITHUB_WORKSPACE"
 
-      - name: "Publish Artifacts & Site Bundle to Forgejo Generic Packages"
-        env:
-          GAMBI_2LP_IN_TOKEN: ${{ secrets.REGISTRY_TOKEN || secrets.GAMBI_2LP_IN_TOKEN || secrets.FORGEJO_TOKEN || secrets.GIT_2LP_TOKEN }}
-        run: |
-          VERSION="${{ steps.meta.outputs.version }}"
-          for PKG in dist/packages/*; do
-            [ -f "$PKG" ] || continue
-            cccp package upload "$PKG" --version "$VERSION"
-          done
-          if [ -d site ]; then
-            cccp package upload site --version "$VERSION"
-          fi
+      - name: "Upload Banca & Site Artifacts"
+        uses: https://github.com/actions/upload-artifact@v3
+        with:
+          name: banca-packages
+          path: dist/packages/
+
+      - name: "Upload Site Artifact"
+        if: hashFiles('site/**') != ''
+        uses: https://github.com/actions/upload-artifact@v3
+        with:
+          name: site-bundle
+          path: site/
 
   deploy-apk:
-    name: "Build Android APKs & Publish to Pratilera"
+    name: "Build Android APKs"
     runs-on: ubuntu-latest
     needs: [test]
     if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
@@ -220,14 +222,59 @@ jobs:
           }
           EOF
 
-      - name: "Publish Signed APKs to Forgejo Generic Packages"
+      - name: "Upload Signed APK Artifacts"
+        uses: https://github.com/actions/upload-artifact@v3
+        with:
+          name: apk-packages
+          path: |
+            dist/lacraia.apk
+            dist/simbiotyka.apk
+
+  publish:
+    name: "Publish All Artifacts to Forgejo Generic Packages"
+    runs-on: ubuntu-latest
+    needs: [deploy-banca, deploy-apk]
+    if: success() && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    container:
+      image: gambi.2lp.in/lumen/gost-ci-cross:latest
+    steps:
+      - name: "Checkout repository"
+        uses: https://github.com/actions/checkout@v4
+
+      - name: "Download Site Artifact"
+        uses: https://github.com/actions/download-artifact@v3
+        continue-on-error: true
+        with:
+          name: site-bundle
+          path: site
+
+      - name: "Download APK Artifacts"
+        uses: https://github.com/actions/download-artifact@v3
+        with:
+          name: apk-packages
+          path: dist/apk
+
+      - name: "Download Banca Packages"
+        uses: https://github.com/actions/download-artifact@v3
+        with:
+          name: banca-packages
+          path: dist/packages
+
+      - name: "Publish Site, APKs & Binaries Atomically Under Unified Version"
         env:
           GAMBI_2LP_IN_TOKEN: ${{ secrets.REGISTRY_TOKEN || secrets.GAMBI_2LP_IN_TOKEN || secrets.FORGEJO_TOKEN || secrets.GIT_2LP_TOKEN }}
+          VERSION: ${{ needs.deploy-banca.outputs.version }}
         run: |
-          VERSION="${{ steps.meta.outputs.version }}"
-          for apk in dist/apk/*.apk site/*.apk; do
+          if [ -d site ] && [ -n "$(ls -A site 2>/dev/null)" ]; then
+            cccp package upload site --version "$VERSION"
+          fi
+          for apk in dist/apk/*.apk; do
             [ -f "$apk" ] || continue
             cccp package upload "$apk" --version "$VERSION"
+          done
+          for PKG in dist/packages/*; do
+            [ -f "$PKG" ] || continue
+            cccp package upload "$PKG" --version "$VERSION"
           done
 
   build-and-deploy-docker:
