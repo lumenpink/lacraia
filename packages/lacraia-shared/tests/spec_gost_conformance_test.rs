@@ -1,5 +1,5 @@
 #[test]
-fn test_spec_gost_2_0_conformance() {
+fn test_spec_gost_conformance() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap()
@@ -28,8 +28,8 @@ fn test_spec_gost_2_0_conformance() {
 
     // Padrão normativo e perfil
     assert!(
-        spec.contains("GOST `2.0.0`"),
-        "SPEC.md deve referenciar o padrão GOST `2.0.0`"
+        spec.contains("2.2.0"),
+        "SPEC.md deve referenciar o perfil GOST vigente (Kollontai/Lilya 2.2.0, .gost/GOST.md)"
     );
     assert!(
         spec_lower.contains("lilya"),

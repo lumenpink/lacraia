@@ -3,12 +3,12 @@
 **Project:** La Craia (Autonomous Soundwall, Acoustic Affinity Radio & Symbiotic Lyric Ecosystem)  
 **Version:** 0.2.0  
 **Target Environment:** Linux Host Server (Debian 13 / Ubuntu), Web/PWA & Android Mobile  
-**Repository:** `ssh://git@codeberg.org/lumenpink/lacraia.git`  
+**Repository:** `https://gambi.2lp.in/lumen/lacraia` (Gambi; Codeberg é espelho)  
 **Documentation Site:** `lacraia.2lp.in` (Cloudflare Workers Static Assets)  
-**Normative Standard:** GOST `1.0.0-draft` / SPEC-01 (`SPEC.md`)
+**Normative Standard:** GOST perfil Lilya/Kollontai 2.2.0 (`.gost/GOST.md`) / SPEC-01 (`SPEC.md`)
 
 > 📐 **[ PADRÃO TÉCNICO GOST ]**  
-> Este documento é mantido em paridade normativa estrita com a especificação canônica [**SPEC-01 (`SPEC.md`)**](../SPEC.md), em conformidade com a norma técnica **GOST `1.0.0-draft`** e o **Perfil Lumen** (`profiles/lumen.md`).
+> Este documento é mantido em paridade normativa estrita com a especificação canônica [**SPEC-01 (`SPEC.md`)**](../SPEC.md), em conformidade com a norma técnica compilada em `.gost/GOST.md` (Kollontai/Lilya 2.2.0).
 
 ---
 
@@ -229,7 +229,7 @@ Lacraia features a multi-cabin security layer designed for autonomous spaces sha
 | `PORT` | HTTP & WebSocket server port | `8080` |
 | `LACRAIA_CACHE_DIR` | Directory for resolved Opus audio files | `./cache` |
 | `LACRAIA_DB_PATH` | Path to the SQLite storage file | `./lacraia.sqlite` |
-| `LACRAIA_MASTER_KEY` | Master administrative secret for universal cockpit access and cabin provisioning | `lacraia_master_2011` |
+| `LACRAIA_MASTER_KEY` | Master administrative secret for universal cockpit access and cabin provisioning | sem padrão: obrigatória no compose; sem ela, chave aleatória gerada e persistida no banco |
 | `LASTFM_API_KEY` | Optional Last.fm API credential for similarity graph lookups | *None (falls back to MetaBrainz)* |
 
 ### Service Startup

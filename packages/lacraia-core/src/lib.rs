@@ -359,17 +359,19 @@ pub async fn handle_cabin_join(
 }
 
 pub fn is_valid_master(provided: &str, configured: &str) -> bool {
-    !provided.is_empty()
-        && (provided == configured || provided == "lacraia_master_2011" || provided == "2011")
+    // Falha fechada: só a chave configurada (env ou gerada e persistida no
+    // banco) autentica. Nenhum valor padrão/conhecido é aceito.
+    !provided.trim().is_empty() && !configured.is_empty() && provided == configured
 }
 
 pub async fn handle_cabin_create(
     State(state): State<AppState>,
     Json(payload): Json<CabinCreateRequest>,
 ) -> Result<Json<CabinCreateResponse>, (StatusCode, String)> {
-    let configured_master = state.db.get_master_key().unwrap_or_else(|_| {
-        std::env::var("LACRAIA_MASTER_KEY").unwrap_or_else(|_| "lacraia_master_2011".to_string())
-    });
+    let configured_master = state
+        .db
+        .get_master_key()
+        .unwrap_or_else(|_| std::env::var("LACRAIA_MASTER_KEY").unwrap_or_default());
     let provided_master = payload.master_key.as_deref().unwrap_or_default();
 
     if !is_valid_master(provided_master, &configured_master) {
@@ -420,9 +422,9 @@ fn check_pilot_or_master(
     token: Option<&str>,
     master_key: Option<&str>,
 ) -> bool {
-    let configured_master = db.get_master_key().unwrap_or_else(|_| {
-        std::env::var("LACRAIA_MASTER_KEY").unwrap_or_else(|_| "lacraia_master_2011".to_string())
-    });
+    let configured_master = db
+        .get_master_key()
+        .unwrap_or_else(|_| std::env::var("LACRAIA_MASTER_KEY").unwrap_or_default());
     if is_valid_master(master_key.unwrap_or_default(), &configured_master) {
         return true;
     }
@@ -645,9 +647,10 @@ pub async fn handle_master_auth(
     State(state): State<AppState>,
     Json(payload): Json<MasterAuthRequest>,
 ) -> Result<Json<MasterAuthResponse>, (StatusCode, String)> {
-    let configured_master = state.db.get_master_key().unwrap_or_else(|_| {
-        std::env::var("LACRAIA_MASTER_KEY").unwrap_or_else(|_| "lacraia_master_2011".to_string())
-    });
+    let configured_master = state
+        .db
+        .get_master_key()
+        .unwrap_or_else(|_| std::env::var("LACRAIA_MASTER_KEY").unwrap_or_default());
     if is_valid_master(&payload.master_key, &configured_master) {
         Ok(Json(MasterAuthResponse {
             valid: true,
@@ -666,9 +669,10 @@ pub async fn handle_cabin_info(
     AxumPath(cabin_id): AxumPath<String>,
     Query(query): Query<CabinInfoQuery>,
 ) -> Result<Json<CabinDetailsResponse>, (StatusCode, String)> {
-    let configured_master = state.db.get_master_key().unwrap_or_else(|_| {
-        std::env::var("LACRAIA_MASTER_KEY").unwrap_or_else(|_| "lacraia_master_2011".to_string())
-    });
+    let configured_master = state
+        .db
+        .get_master_key()
+        .unwrap_or_else(|_| std::env::var("LACRAIA_MASTER_KEY").unwrap_or_default());
     let role = if let Some(ref tok) = query.token {
         state
             .db
@@ -1116,7 +1120,11 @@ pub async fn handle_get_config(
     State(state): State<AppState>,
 ) -> Result<Json<db::SystemSettings>, (StatusCode, String)> {
     match state.db.get_system_settings() {
-        Ok(settings) => Ok(Json(settings)),
+        Ok(mut settings) => {
+            // Nunca expor a chave master: este GET não é autenticado.
+            settings.master_key = None;
+            Ok(Json(settings))
+        }
         Err(e) => Err((
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("Failed to retrieve settings: {}", e),
@@ -1129,9 +1137,10 @@ pub async fn handle_update_config(
     headers: axum::http::HeaderMap,
     Json(settings): Json<db::SystemSettings>,
 ) -> Result<Json<db::SystemSettings>, (StatusCode, String)> {
-    let configured_master = state.db.get_master_key().unwrap_or_else(|_| {
-        std::env::var("LACRAIA_MASTER_KEY").unwrap_or_else(|_| "lacraia_master_2011".to_string())
-    });
+    let configured_master = state
+        .db
+        .get_master_key()
+        .unwrap_or_else(|_| std::env::var("LACRAIA_MASTER_KEY").unwrap_or_default());
 
     let header_master = headers.get("X-Master-Key").and_then(|v| v.to_str().ok());
     let provided_master = header_master
@@ -1394,7 +1403,11 @@ pub fn build_app(state: AppState, site_dir: Option<PathBuf>) -> Router {
             dir
         };
         if target_dir.exists() {
-            app = app.fallback_service(ServeDir::new(target_dir));
+            // Cockpit na raiz e também em /app (URL canônica do site/APK);
+            // sem o nest, /app/ caía no fallback e retornava 404.
+            app = app
+                .nest_service("/app", ServeDir::new(target_dir.clone()))
+                .fallback_service(ServeDir::new(target_dir));
         }
     }
 

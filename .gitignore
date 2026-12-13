@@ -1,7 +1,7 @@
 # Rust
 target/
 **/*.rs.bk
-*.lock
+# Cargo.lock é versionado (build reproduzível)
 
 # Node / Cloudflare
 node_modules/

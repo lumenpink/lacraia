@@ -17,7 +17,7 @@ services:
     environment:
       - PORT=2011
       - HOST=0.0.0.0
-      - LACRAIA_MASTER_KEY=${LACRAIA_MASTER_KEY:-2011}
+      - LACRAIA_MASTER_KEY=${LACRAIA_MASTER_KEY:?defina LACRAIA_MASTER_KEY no ambiente ou em .env (sem valor padrao)}
       - LASTFM_API_KEY=${LASTFM_API_KEY:-}
       - LASTFM_SHARED_SECRET=${LASTFM_SHARED_SECRET:-}
       - LACRAIA_DB_PATH=/app/data/lacraia.sqlite
@@ -27,7 +27,7 @@ services:
       - ./data:/app/data
       - ./cache:/app/cache
     healthcheck:
-      test: ["CMD-SHELL", "curl -f http://localhost:2011/api/health || exit 1"]
+      test: ["CMD-SHELL", "curl -f http://localhost:2011/health || exit 1"]
       interval: 30s
       timeout: 5s
       retries: 3

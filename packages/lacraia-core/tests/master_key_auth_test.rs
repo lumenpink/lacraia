@@ -66,7 +66,7 @@ async fn test_config_endpoints_master_key_protection() {
     };
     let app = build_app(app_state, None);
 
-    // 1. GET /api/config deve retornar a chave master no JSON
+    // 1. GET /api/config NÃO deve expor a chave master (endpoint sem autenticação)
     let req = Request::builder()
         .uri("/api/config")
         .method("GET")
@@ -78,10 +78,9 @@ async fn test_config_endpoints_master_key_protection() {
         .await
         .unwrap();
     let json: Value = serde_json::from_slice(&body_bytes).unwrap();
-    assert_eq!(
-        json.get("masterKey").and_then(|v| v.as_str()),
-        Some(active_master.as_str()),
-        "GET /api/config deve disponibilizar a chave master gerada"
+    assert!(
+        json.get("masterKey").is_none(),
+        "GET /api/config não pode vazar a chave master"
     );
 
     // 2. POST /api/config SEM chave master deve ser rejeitado com 401

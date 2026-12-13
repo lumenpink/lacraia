@@ -1,6 +1,6 @@
 # La Craia Technical Specification (SPEC-01)
-**Normative Standard:** GOST `2.0.0` (General Open Source Standard)  
-**Implementation Profile:** `profiles/lilya.md` (Lilya Ecosystem)  
+**Normative Standard:** GOST perfil Kollontai/Lilya 2.2.0 (compilado em `.gost/GOST.md`)  
+**Implementation Profile:** Lilya 2.2.0 (`.gost/GOST.md`)  
 **Specification Version:** `1.1.0`  
 **Status:** Official / Standard  
 **License:** GNU General Public License v3.0 (GPL-3.0) — Strategic Copyleft Safeguard  
@@ -19,7 +19,7 @@ Esta especificação define a arquitetura de sistema, contratos de API, modelos 
 ### Princípios Fundamentais
 1. **Autonomia Acústica:** Rejeição total a plataformas comerciais de streaming saturadas de anúncios, armadilhas de recomendação algorítmica fechada e vigilância por telemetria. O pipeline de áudio opera de forma autônoma utilizando caches locais, servidores domésticos federados (*Paredão Matriz*) e endpoints públicos sanitizados.
 2. **Fluxo Contínuo (Store-and-Forward / Zero Dead Air):** Diferente de players baseados em streaming *just-in-time* que engasgam diante de oscilações de rede ou bloqueios de CDN, um daemon autônomo (`QueueDaemon`) resolve e pré-armazena faixas futuras em formato Opus/WebM ao longo de uma janela temporal cumulativa de **3.600 segundos (1 hora)** de cache local e **7.200 segundos (2 horas)** de fila remota, blindando a reprodução contra zonas de sombra rodoviárias severas (P99).
-3. **Operação Autônoma Zero-Fricção e Simbiose com Servidor:** A aplicação móvel e desktop opera em modo 100% standalone sem exigir infraestrutura prévia para pessoas leigas, mas permite acoplamento transparente via internet a um servidor doméstico (`lacraia-server`) para hidratação a partir de acervos pessoais massivos.
+3. **Operação Autônoma Zero-Fricção e Simbiose com Servidor:** A aplicação móvel e desktop opera em modo 100% standalone sem exigir infraestrutura prévia para pessoas leigas, mas permite acoplamento transparente via internet a um servidor doméstico (binário `lacraia`) para hidratação a partir de acervos pessoais massivos.
 4. **Visibilidade Tátil e Brutalista:** Interfaces mecânicas de alto contraste inspiradas nos paredões de som latino-americanos, maquinário de oficina e nas performances subversivas da ícone do funk Lacraia.
 5. **Integração Multiplataforma Simbiótica:** Motor unificado (`lacraia-core`) servindo binários nativos de desktop Linux, aplicativos Android autônomos, PWAs web e o companion flutuante Android (*Simbiótyka*) que projeta letras sincronizadas linha a linha sobre aplicações de terceiros sem roubar foco de janela.
 
@@ -36,16 +36,15 @@ O repositório segue estritamente as Seções 2, 3 e 8 do padrão GOST:
     ├── README.md                   # Visão executiva, instalação e tributo biográfico (GPL-3.0)
     ├── SPEC.md                     # Esta especificação técnica normativa (SPEC-01)
     ├── .cccprc                     # Governança CCCP, hooks e diretivas de gênero feminino ("a La Craia")
-    ├── Cargo.toml                  # Manifesto raiz do workspace Cargo (Rust Edition 2024)
+    ├── Cargo.toml                  # Manifesto raiz do workspace Cargo (Rust Edition 2021)
     ├── packages/
     │   ├── lacraia-shared/         # Structs de domínio, parser LRC, busca fuzzy e protocolo WS (WASM-safe)
-    │   ├── lacraia-core/           # Motor compartilhado (rlib + cdylib): Axum, SQLite, QueueDaemon, Resolver e JNI
-    │   ├── lacraia-server/         # Binário CLI de servidor dedicado com feature `cli-fallback` (yt-dlp + ffmpeg)
+    │   ├── lacraia-core/           # Motor compartilhado (lib + bin `lacraia`): Axum, SQLite, QueueDaemon, Resolver
+    │   │                           # (futuro: cdylib/JNI p/ Android — ainda não existe; ver seção 3)
     │   ├── lacraia-app/            # Console player multiplataforma (Dioxus Linux desktop c/ core & WASM/PWA)
-    │   └── lacraia-android/        # Workspace Gradle Android (módulos :app c/ liblacraia_core.so & :simbiotyka)
+    │   └── lacraia-android/        # Workspace Gradle Android (:app WebView do cockpit & :simbiotyka HUD)
     ├── site/                       # Portal de documentação pública, manifesto dinâmico e console web
     │   ├── index.html              # Portal principal, manifesto, hub de downloads e cinemática das antenas
-    │   ├── extractor-manifest.json # Configuração remota quente de perfis Innertube e instâncias de fallback
     │   ├── _headers                # Cabeçalhos HTTP estritos (nosniff, DENY, strict-origin, CORS e MIME APK)
     │   ├── assets/                 # Favicon SVG, logotipos, arte halftone e card de preview social 1200x630
     │   └── app/                    # Console PWA standalone do paredão (/app)
@@ -71,7 +70,9 @@ O workspace desacopla a lógica do motor das cascas de execução para permitir 
   - `fuzzy`: Remoção de diacríticos (`strip_accents`), correspondência léxica de títulos (`is_title_matching`) e filtros de tolerância de duração (delta máximo de 15s).
   - `models`: Definições de entidades, estado de reprodução, inventário de cache e métricas de resolução.
 
-### 3.2 `packages/lacraia-core` (Rust Crate — `rlib` & `cdylib`)
+### 3.2 `packages/lacraia-core` (Rust Crate — `lib` & `bin`)
+
+> **Estado real (2026-12-13):** compila como biblioteca Rust + binário `lacraia`. Não há `cdylib`, JNI, `ffi` nem feature `cli-fallback` no código atual — são desenho futuro para o standalone Android. O fallback yt-dlp/ffmpeg hoje é invocado diretamente pelo resolver quando os binários existem no sistema.
 - **Papel:** Biblioteca central contendo todo o motor de streaming, persistência e sincronização. Compila como biblioteca Rust (`rlib`) para o servidor/desktop e como biblioteca dinâmica C-ABI (`liblacraia_core.so`) via `cargo-ndk` para embarque nativo no Android via JNI.
 - **Cargo Features:**
   - `default = []`: Extração 100% nativa em Rust (zero dependência de Python ou binários externos).
@@ -83,7 +84,9 @@ O workspace desacopla a lógica do motor das cascas de execução para permitir 
   - `ws` & `api`: Hub de telemetria WebSocket e roteamento Axum REST/Range.
   - `ffi`: Interface JNI (`Java_in_twolp_lacraia_app_CoreBridge_startDaemon`) para execução em `ForegroundService` no Android.
 
-### 3.3 `packages/lacraia-server` (Rust Crate — `bin`)
+### 3.3 Servidor dedicado (hoje: binário `lacraia` da `lacraia-core`)
+
+> **Estado real (2026-12-13):** não existe crate `lacraia-server`. O modo servidor é o binário `lacraia` da própria `lacraia-core` (mesmo código do modo embarcado, como decidido), lendo `PORT` (padrão 8080; 2011 no compose), `LACRAIA_CACHE_DIR`, `LACRAIA_DB_PATH` e `LACRAIA_MASTER_KEY`.
 - **Papel:** Casca executável leve para servidores dedicados Linux/Debian, containers e mini-PCs veiculares.
 - **Comportamento:** Compila a `lacraia-core` com a feature `cli-fallback` ativa, lê variáveis de ambiente (`PORT`, `LACRAIA_CACHE_DIR`, `LACRAIA_DB_PATH`, `LACRAIA_MASTER_KEY`), configura cota de disco expandida (padrão 50 GB ou ilimitado) e faz o bind do servidor Axum em `0.0.0.0:8080`.
 
@@ -96,7 +99,7 @@ O workspace desacopla a lógica do motor das cascas de execução para permitir 
 ### 3.5 `packages/lacraia-android` (Kotlin Android Multi-Module)
 - **Papel:** Aplicativos Android nativos sob o namespace canônico `in.twolp.*`.
 - **Módulos:**
-  - `:app` (`in.twolp.lacraia.app`): Carrega `liblacraia_core.so` em um `ForegroundService` local, oferecendo operação autônoma de bolso, console tátil e jukebox (`lacraia.apk` / `lacraia-app.apk`).
+  - `:app` (`in.twolp.lacraia.app`): hoje é uma WebView dos assets de `site/app` apontando para `localhost:2011`, **sem core embarcado** — por isso o standalone ainda não funciona de ponta a ponta. Desenho futuro: carregar o core (JNI + `ForegroundService`) e servir a mesma API em loopback.
   - `:simbiotyka` (`in.twolp.lacraia.simbiotyka`): Companion HUD flutuante de letras sincronizadas e *audio ducking* para navegação GPS (`simbiotyka.apk`).
 
 ---
@@ -113,7 +116,7 @@ Ao compartilhar a `lacraia-core` entre o servidor e o aplicativo, a La Craia ope
    - Ao acionar `[ 📡 ABRIR CABINE LOCAL ]` no app móvel/desktop, o listener Axum reabre em `0.0.0.0:8080` na rede Wi-Fi ou Hotspot portátil do celular.
    - O próprio celular serve a interface web `/app` e o QR Code de embarque para passageiros próximos enfileirarem cantigas sem precisarem instalar aplicativo nem possuir servidor dedicado.
 3. **Modo 3 — Federado com Servidor Doméstico (*Paredão Matriz* via Internet):**
-   - Usuárias que possuem um `lacraia-server` rodando em casa configuram a `upstream_server_url` e o token de acesso em `system_settings`.
+   - Usuárias que possuem o binário `lacraia` rodando em casa configuram a `upstream_server_url` e o token de acesso em `system_settings`.
    - Na rua (4G/5G), o app continua operando localmente sem engasgos, mas utiliza o servidor doméstico pela internet como fonte primária de arquivos `.opus` já cacheados e como delegador de extração `yt-dlp`.
 
 ---
@@ -133,7 +136,7 @@ A `lacraia-core` mantém o banco relacional `lacraia.sqlite` com as seguintes es
 Para evitar esgotamento de armazenamento em dispositivos móveis mantendo as músicas favoritas e as recém-baixadas protegidas:
 1. **Cotas Padrão (`max_disk_cache_mb`):**
    - **Mobile / App Standalone:** `1024 MB` (**1 GB**, equivalente a ~17 horas de áudio Opus a 128 kbps).
-   - **Servidor Dedicado (`lacraia-server`):** `51200 MB` (50 GB) ou ilimitado (`0`), configurável via interface.
+   - **Servidor Dedicado (binário `lacraia`):** `51200 MB` (50 GB) ou ilimitado (`0`), configurável via interface.
 2. **Fórmula de Relevância Híbrida (Frequência + Recência):**
    Sempre que `SUM(file_size_bytes)` em `cache_entries` ultrapassar `max_disk_cache_mb`, o `QueueDaemon` avalia os arquivos elegíveis (excluindo faixas que estão com estado `playing` ou `cached` na fila ativa `queue`) ordenando pelo menor score de retenção:
 
@@ -172,20 +175,22 @@ A resolução de áudio opera em modo *Store-and-Forward* (pré-download integra
            ┌───────────────────────────┐
            │ Tier 2: Rust Piped API    │ ──► Streams via Instâncias Públicas do Manifesto
            └───────────────────────────┘
-                       │ (Falha & feature `cli-fallback` ativa)
+                       │ (Falha & yt-dlp/ffmpeg presentes)
                        ▼
            ┌───────────────────────────┐
            │ Tier 3: CLI yt-dlp/ffmpeg │ ──► yt-dlp (android) + remux copy (-c:a copy)
            └───────────────────────────┘
 
-### 6.1 Sobrevivência Single-Dev: Manifesto Remoto Quente (`extractor-manifest.json`)
+### 6.1 Sobrevivência Single-Dev: Manifesto Remoto Quente (`extractor-manifest.json`) — desenho futuro
+
+> **Estado real (2026-12-13):** o manifesto não existe no repo nem é sincronizado pelo core; esta seção é desenho, não descrição do código atual.
 Para evitar que alterações nos desafios anti-bot do YouTube exijam recompilação do APK Android ou do binário Rust:
 - Ao iniciar (e a cada 12 horas), a `lacraia-core` sincroniza de forma assíncrona o arquivo `https://lacraia.2lp.in/extractor-manifest.json` (mantendo cópia em cache no SQLite para operação offline).
 - O manifesto define dinamicamente os clientes da API `youtubei/v1/player` que não exigem decifração de JS (ex: `ANDROID_VR`, `IOS`, `ANDROID_TESTSUITE`), seus respectivos `clientVersion`, `clientId`, strings de `User-Agent` e a lista atualizada de endpoints Piped/Invidious de fallback.
 
 ### 6.2 Ingestão Zero-Transcode e Compatibilidade Nativa de Containers
 - **No Mobile e Desktop Standalone:** Os fluxos de áudio extraídos no Tier 1 e Tier 2 (`itag 251` Opus em container WebM ou `itag 140` AAC/M4A) são baixados via requisições de janela (`Range: bytes=0-10485759`) com concorrência limitada a no máximo 2 downloads simultâneos com jitter, sendo persistidos diretamente em disco sem invocação do `ffmpeg`. Os motores de áudio modernos (HTML5 `<audio>`, Android `Media3`/`ExoPlayer` e WebKit) decodificam WebM/Opus nativamente.
-- **No Servidor (`cli-fallback`):** Quando o `ffmpeg` está presente, fluxos nativos em Opus utilizam cópia direta de stream (`-c:a copy`), concluindo o remux em menos de 300 ms sem re-encoding por software.
+- **No Servidor (com `ffmpeg` no sistema):** Quando o `ffmpeg` está presente, fluxos nativos em Opus utilizam cópia direta de stream (`-c:a copy`), concluindo o remux em menos de 300 ms sem re-encoding por software.
 
 ---
 
