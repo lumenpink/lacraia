@@ -1,7 +1,8 @@
 use axum::{
+    body::Body,
     extract::{ws::WebSocketUpgrade, Path as AxumPath, Query, State},
-    http::StatusCode,
-    response::IntoResponse,
+    http::{header, HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
@@ -1340,13 +1341,155 @@ pub async fn handle_save_queue_as_playlist(
     }
 }
 
+/// Content-Type de áudio por extensão do cache. `.webm` aqui é sempre
+/// Opus (não vídeo): o guesser genérico devolvia `video/webm`, que a
+/// WebView pode recusar num `<audio>`. `.opus` é o cache legado.
+pub fn cache_content_type(filename: &str) -> &'static str {
+    match filename
+        .rsplit('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "webm" => "audio/webm; codecs=opus",
+        "m4a" => "audio/mp4",
+        "opus" => "audio/ogg; codecs=opus",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Serve `/cache/{filename}` com Range (206) para seek no player.
+pub async fn handle_cache_file(
+    State(state): State<AppState>,
+    AxumPath(filename): AxumPath<String>,
+    headers: HeaderMap,
+) -> Response {
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+
+    // Só nome de arquivo puro: sem separadores nem travessia de diretório.
+    if filename.is_empty()
+        || filename.contains('/')
+        || filename.contains('\\')
+        || filename.contains("..")
+    {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let path = state.cache_dir.join(&filename);
+    let metadata = match tokio::fs::metadata(&path).await {
+        Ok(m) if m.is_file() => m,
+        _ => return StatusCode::NOT_FOUND.into_response(),
+    };
+    let total = metadata.len();
+
+    let (start, end) = match headers
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| parse_byte_range(v, total))
+    {
+        Some(range) => range,
+        None if headers.contains_key(header::RANGE) => {
+            return (
+                StatusCode::RANGE_NOT_SATISFIABLE,
+                [(header::CONTENT_RANGE, format!("bytes */{}", total))],
+            )
+                .into_response();
+        }
+        None => (0, total.saturating_sub(1)),
+    };
+    let length = if total == 0 { 0 } else { end - start + 1 };
+
+    let mut file = match tokio::fs::File::open(&path).await {
+        Ok(f) => f,
+        Err(_) => return StatusCode::NOT_FOUND.into_response(),
+    };
+    if file.seek(std::io::SeekFrom::Start(start)).await.is_err() {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    let stream = futures::stream::unfold((file, length), |(mut file, remaining)| async move {
+        if remaining == 0 {
+            return None;
+        }
+        let mut buf = vec![0u8; (64 * 1024).min(remaining) as usize];
+        match file.read(&mut buf).await {
+            Ok(0) => None,
+            Ok(n) => {
+                buf.truncate(n);
+                Some((
+                    Ok::<_, std::io::Error>(axum::body::Bytes::from(buf)),
+                    (file, remaining - n as u64),
+                ))
+            }
+            Err(e) => Some((Err(e), (file, 0))),
+        }
+    });
+
+    let mut response = Response::new(Body::from_stream(stream));
+    if headers.contains_key(header::RANGE) {
+        *response.status_mut() = StatusCode::PARTIAL_CONTENT;
+    }
+    let h = response.headers_mut();
+    h.insert(
+        header::CONTENT_TYPE,
+        header::HeaderValue::from_static(cache_content_type(&filename)),
+    );
+    h.insert(
+        header::ACCEPT_RANGES,
+        header::HeaderValue::from_static("bytes"),
+    );
+    h.insert(
+        header::CONTENT_LENGTH,
+        header::HeaderValue::from_str(&length.to_string()).unwrap(),
+    );
+    if headers.contains_key(header::RANGE) {
+        h.insert(
+            header::CONTENT_RANGE,
+            header::HeaderValue::from_str(&format!("bytes {}-{}/{}", start, end, total)).unwrap(),
+        );
+    }
+    response
+}
+
+/// Parse de um único `Range: bytes=...` (start-end, start-, -suffix).
+fn parse_byte_range(value: &str, total: u64) -> Option<(u64, u64)> {
+    if total == 0 {
+        return None;
+    }
+    let spec = value.trim().strip_prefix("bytes=")?;
+    if spec.contains(',') {
+        return None;
+    }
+    let (start_s, end_s) = spec.split_once('-')?;
+    if start_s.is_empty() {
+        let suffix: u64 = end_s.parse().ok()?;
+        if suffix == 0 {
+            return None;
+        }
+        let start = total.saturating_sub(suffix);
+        Some((start, total - 1))
+    } else {
+        let start: u64 = start_s.parse().ok()?;
+        if start >= total {
+            return None;
+        }
+        let end = if end_s.is_empty() {
+            total - 1
+        } else {
+            end_s.parse::<u64>().ok()?.min(total - 1)
+        };
+        if end < start {
+            return None;
+        }
+        Some((start, end))
+    }
+}
+
 pub fn build_app(state: AppState, site_dir: Option<PathBuf>) -> Router {
     let cors = CorsLayer::new()
         .allow_origin(Any)
         .allow_methods(Any)
         .allow_headers(Any);
 
-    let cache_dir = state.cache_dir.clone();
     let relay_app = relay::build_relay_app();
     let mut app = Router::new()
         .route("/health", get(health_check))
@@ -1393,7 +1536,7 @@ pub fn build_app(state: AppState, site_dir: Option<PathBuf>) -> Router {
         .route("/api/cabin/join", post(handle_cabin_join))
         .route("/api/cabin/:id", get(handle_cabin_info))
         .route("/ws", get(ws_handler))
-        .nest_service("/cache", ServeDir::new(cache_dir));
+        .route("/cache/:filename", get(handle_cache_file));
 
     if let Some(dir) = site_dir {
         let cockpit_dir = dir.join("app");
