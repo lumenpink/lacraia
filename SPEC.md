@@ -72,7 +72,7 @@ O workspace desacopla a lógica do motor das cascas de execução para permitir 
 
 ### 3.2 `packages/lacraia-core` (Rust Crate — `lib` & `bin`)
 
-> **Estado real (2026-12-13):** compila como biblioteca Rust + binário `lacraia`. Não há `cdylib`, JNI, `ffi` nem feature `cli-fallback` no código atual — são desenho futuro para o standalone Android. O resolver usa oxipipe (fork do RustyPipe, cliente VisionOS, pinado por rev) baixando o stream nativo `.webm`/`.m4a` direto, sem ffmpeg; o fallback yt-dlp do modo servidor também baixa formato nativo, sem `-x`.
+> **Estado real (2026-12-13):** compila como biblioteca Rust + binário `lacraia`. A subida é compartilhada (`lacraia_core::bootstrap::start_core`). O JNI do Android vive na crate fina `lacraia-jni` (cdylib, `CoreBridge.nativeStart/nativeStop/nativeStatus`), gerada por `scripts/build-native-android.sh` — ticket #91. Não há feature `cli-fallback`. O resolver usa oxipipe (fork do RustyPipe, cliente VisionOS, pinado por rev, com `default-features = false` + rustls: o default native-tls/OpenSSL não cross-compila para Android) baixando o stream nativo `.webm`/`.m4a` direto, sem ffmpeg; o fallback yt-dlp do modo servidor também baixa formato nativo, sem `-x`.
 - **Papel:** Biblioteca central contendo todo o motor de streaming, persistência e sincronização. Compila como biblioteca Rust (`rlib`) para o servidor/desktop e como biblioteca dinâmica C-ABI (`liblacraia_core.so`) via `cargo-ndk` para embarque nativo no Android via JNI.
 - **Cargo Features:**
   - `default = []`: Extração 100% nativa em Rust (zero dependência de Python ou binários externos).
@@ -99,7 +99,7 @@ O workspace desacopla a lógica do motor das cascas de execução para permitir 
 ### 3.5 `packages/lacraia-android` (Kotlin Android Multi-Module)
 - **Papel:** Aplicativos Android nativos sob o namespace canônico `in.twolp.*`.
 - **Módulos:**
-  - `:app` (`in.twolp.lacraia.app`): hoje é uma WebView dos assets de `site/app` apontando para `localhost:2011`, **sem core embarcado** — por isso o standalone ainda não funciona de ponta a ponta. Desenho futuro: carregar o core (JNI + `ForegroundService`) e servir a mesma API em loopback.
+  - `:app` (`in.twolp.lacraia.app`): WebView dos assets de `site/app` + `CoreService` (ForegroundService mediaPlayback, ticket #91) que sobe o core embarcado via JNI em `127.0.0.1:2011`; a Activity espera o `/health` antes de liberar o cockpit e injeta a chave master gerada pelo app no `localStorage` do cockpit. Sem endpoint remoto salvo, este é o modo padrão; com endpoint salvo, comporta-se como antes (só WebView).
   - `:simbiotyka` (`in.twolp.lacraia.simbiotyka`): Companion HUD flutuante de letras sincronizadas e *audio ducking* para navegação GPS (`simbiotyka.apk`).
 
 ---

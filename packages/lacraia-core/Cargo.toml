@@ -33,7 +33,11 @@ async-trait = "0.1"
 futures = "0.3"
 uuid = { version = "1.8", features = ["v4"] }
 # Fork mantido do RustyPipe (cliente VisionOS), pinado por rev do spike do #87.
-rustypipe = { package = "oxipipe", git = "https://github.com/oxistream/oxipipe", rev = "fa60bebe505c02275dafcd4dfa08f5d2692a6f69" }
+# default-features = false é obrigatório (ticket #91): o default do
+# oxipipe é `default-tls` (native-tls/OpenSSL), que não cross-compila
+# para Android. O caminho VisionOS funciona igual com rustls +
+# webpki-roots, que é também o backend do reqwest do próprio core.
+rustypipe = { package = "oxipipe", git = "https://github.com/oxistream/oxipipe", rev = "fa60bebe505c02275dafcd4dfa08f5d2692a6f69", default-features = false, features = ["rustls-tls-webpki-roots"] }
 semver = { workspace = true }
 tempfile = { workspace = true }
 toml = { workspace = true }

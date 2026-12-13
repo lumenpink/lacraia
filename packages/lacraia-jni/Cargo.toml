@@ -1,0 +1,30 @@
+[package]
+name = "lacraia-jni"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Ponte JNI fina do core da La Craia para o app Android (ticket #91)"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+lacraia-core = { path = "../lacraia-core" }
+tokio = { workspace = true }
+jni = "0.21"
+tracing = { workspace = true }
+
+# rquickjs-sys (dependência do oxipipe) não distribui bindings prontos
+# para Android — o cross-compile falha sem isto. No alvo Android,
+# ligamos a feature `bindgen` do mesmo rquickjs 0.9 que o oxipipe usa,
+# só para unificação de features; o caminho VisionOS não usa o motor JS.
+# O script scripts/build-native-android.sh fornece LIBCLANG_PATH e
+# BINDGEN_EXTRA_CLANG_ARGS (sysroot do NDK).
+[target.'cfg(target_os = "android")'.dependencies]
+rquickjs = { version = "=0.9.0", features = ["bindgen"] }
+
+# Nota: o perfil release do workspace usa panic = "abort". Por isso a
+# camada JNI não pode dar panic: todas as exportações devolvem códigos
+# de retorno e tratam erro explicitamente (ver src/lib.rs).

@@ -9,6 +9,9 @@ node_modules/
 site/version
 
 # Android / Gradle
+# .so nativa do core (lacraia-jni) é artefato de build: gerada por
+# scripts/build-native-android.sh e empacotada via jniLibs, nunca commitada.
+packages/lacraia-android/app/src/main/jniLibs/*/*.so
 .gradle/
 build/
 **/build/

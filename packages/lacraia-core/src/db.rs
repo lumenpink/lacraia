@@ -2461,6 +2461,27 @@ impl Database {
         Ok(new_key)
     }
 
+    /// Variante de `ensure_master_key` para quem hospeda o core com uma
+    /// chave própria (standalone: o app gera, guarda e injeta a chave).
+    /// Com uma chave fornecida não vazia, ela é a fonte da verdade: é
+    /// persistida e retornada. Sem chave fornecida, delega para
+    /// `ensure_master_key` (ambiente ou geração aleatória persistida).
+    pub fn ensure_master_key_with(&self, preferred: Option<&str>) -> Result<String, DbError> {
+        if let Some(key) = preferred {
+            let key = key.trim();
+            if !key.is_empty() {
+                let conn = self.conn.lock().unwrap();
+                let now = Utc::now().timestamp();
+                conn.execute(
+                    "INSERT OR REPLACE INTO system_settings (key, value, updated_at) VALUES ('master_key', ?1, ?2)",
+                    params![key, now],
+                )?;
+                return Ok(key.to_string());
+            }
+        }
+        self.ensure_master_key()
+    }
+
     pub fn get_master_key(&self) -> Result<String, DbError> {
         self.ensure_master_key()
     }

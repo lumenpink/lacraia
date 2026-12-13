@@ -16,6 +16,7 @@ use tower_http::{
 };
 use tracing::info;
 
+pub mod bootstrap;
 pub mod db;
 pub mod queue_daemon;
 pub mod relay;
@@ -23,6 +24,7 @@ pub mod resolver;
 pub mod similarity;
 pub mod ws;
 
+pub use bootstrap::{start_core, CoreConfig, CoreHandle, CoreResult};
 pub use relay::{build_relay_app, start_relay_host_connector};
 
 pub use db::{

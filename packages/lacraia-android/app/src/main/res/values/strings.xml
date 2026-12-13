@@ -2,4 +2,11 @@
 <resources>
     <string name="app_name">La Craia</string>
     <string name="app_description">Cockpit Brutalista de Som &amp; Jukebox</string>
+    <string name="core_channel_name">La Craia — core local</string>
+    <string name="core_channel_description">Core da La Craia rodando neste aparelho</string>
+    <string name="core_notification_title">La Craia</string>
+    <string name="core_notification_text">Core local rodando — toque para abrir o cockpit</string>
+    <string name="core_starting">Subindo o core local…</string>
+    <string name="core_failed">O core local não respondeu a tempo. Verifique se o app tem espaço livre e tente de novo.</string>
+    <string name="core_retry">Tentar de novo</string>
 </resources>
