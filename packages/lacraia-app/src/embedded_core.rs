@@ -77,6 +77,7 @@ impl EmbeddedCoreManager {
         let resolver = Arc::new(MediaResolver::new(cache_path.clone(), db.clone()));
         let (tx, _rx) = broadcast::channel::<WsMessage>(100);
         let hub = Arc::new(PlaybackHub::new(db.clone(), tx));
+        hub.clone().start_telemetry_ticker();
         let daemon = Arc::new(QueueDaemon::new(
             db.clone(),
             resolver.clone(),
@@ -85,6 +86,7 @@ impl EmbeddedCoreManager {
             5,
             Duration::from_secs(3),
         ));
+        daemon.clone().start();
 
         let state = AppState {
             db,

@@ -65,7 +65,7 @@ async function ensureBackendReady() {
     env: {
       ...process.env,
       PORT: process.env.PORT || (new URL(BASE_URL).port || '2011'),
-      LACRAIA_MASTER_KEY: 'lacraia_master_2011',
+      LACRAIA_MASTER_KEY: 'chave-de-teste-e2e-local',
       LACRAIA_SITE_DIR: path.resolve(REPO_ROOT, 'site'),
       LACRAIA_DB_PATH: process.env.LACRAIA_DB_PATH || path.resolve(REPO_ROOT, 'lacraia.sqlite'),
       LACRAIA_CACHE_DIR: path.resolve(REPO_ROOT, 'cache'),
@@ -275,7 +275,7 @@ async function main() {
       assert(errMsg.length > 0, 'Invalid token must display error message');
 
       // 6. Test valid Master key submission
-      await page.fill('#auth-token-input', 'lacraia_master_2011');
+      await page.fill('#auth-token-input', 'chave-de-teste-e2e-local');
       await page.click('#btn-submit-auth');
       await page.waitForTimeout(400);
 
@@ -302,7 +302,7 @@ async function main() {
     await test('Audio Engine & Sound Output : Playback, currentTime advancement, volume to 11 and visualizer', async () => {
       const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
       const page = await context.newPage();
-      await page.goto(`${BASE_URL}/app?master_key=lacraia_master_2011`, { waitUntil: 'domcontentloaded' });
+      await page.goto(`${BASE_URL}/app?master_key=chave-de-teste-e2e-local`, { waitUntil: 'domcontentloaded' });
 
       // Gain slider to 11
       const gainSlider = page.locator('#gain-slider');
@@ -401,7 +401,7 @@ async function main() {
     await test('Station Dials : Graph dialect switching across all 5 preset stations', async () => {
       const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
       const page = await context.newPage();
-      await page.goto(`${BASE_URL}/app?master_key=lacraia_master_2011`, { waitUntil: 'domcontentloaded' });
+      await page.goto(`${BASE_URL}/app?master_key=chave-de-teste-e2e-local`, { waitUntil: 'domcontentloaded' });
 
       const stations = [
         'Synthwave Drive',
@@ -435,7 +435,7 @@ async function main() {
     await test('Jukebox & Search : Debounced autocomplete, candidate selection and form submission', async () => {
       const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
       const page = await context.newPage();
-      await page.goto(`${BASE_URL}/app?master_key=lacraia_master_2011`, { waitUntil: 'domcontentloaded' });
+      await page.goto(`${BASE_URL}/app?master_key=chave-de-teste-e2e-local`, { waitUntil: 'domcontentloaded' });
 
       const input = page.locator('#enqueue-input');
       await input.fill('Chico');
@@ -500,7 +500,7 @@ async function main() {
     await test('Autopilot Lookahead : Adding a track triggers automatic population of upcoming slots', async () => {
       const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
       const page = await context.newPage();
-      await page.goto(`${BASE_URL}/app?master_key=lacraia_master_2011`, { waitUntil: 'domcontentloaded' });
+      await page.goto(`${BASE_URL}/app?master_key=chave-de-teste-e2e-local`, { waitUntil: 'domcontentloaded' });
 
       // Trigger playback to wake the Autopilot lookahead daemon
       await page.click('#btn-play-pause');
@@ -535,7 +535,7 @@ async function main() {
       const queueCabin = `e2e_queue_${Date.now()}`;
       const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
       const page = await context.newPage();
-      await page.goto(`${BASE_URL}/app?cabin=${queueCabin}&master_key=lacraia_master_2011`, { waitUntil: 'domcontentloaded' });
+      await page.goto(`${BASE_URL}/app?cabin=${queueCabin}&master_key=chave-de-teste-e2e-local`, { waitUntil: 'domcontentloaded' });
 
       // Add Track 1 (Kraftwerk)
       const input = page.locator('#enqueue-input');
@@ -582,7 +582,7 @@ async function main() {
       // Pilot Context
       const pilotCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
       const pilotPage = await pilotCtx.newPage();
-      await pilotPage.goto(`${BASE_URL}/app?master_key=lacraia_master_2011`, { waitUntil: 'domcontentloaded' });
+      await pilotPage.goto(`${BASE_URL}/app?master_key=chave-de-teste-e2e-local`, { waitUntil: 'domcontentloaded' });
 
       // Lock the cabin doors
       await pilotPage.locator('#btn-toggle-door').click({ force: true });
@@ -626,7 +626,7 @@ async function main() {
       // 1. Pilot Page
       const pilotCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
       const pilotPage = await pilotCtx.newPage();
-      await pilotPage.goto(`${BASE_URL}/app?master_key=lacraia_master_2011`, { waitUntil: 'domcontentloaded' });
+      await pilotPage.goto(`${BASE_URL}/app?master_key=chave-de-teste-e2e-local`, { waitUntil: 'domcontentloaded' });
       await pilotPage.waitForFunction(() => document.getElementById('ws-badge')?.classList.contains('badge-live'), { timeout: 8000 });
 
       // 2. Passenger Page
@@ -664,7 +664,7 @@ async function main() {
       const page = await context.newPage();
       page.on('dialog', (dialog) => dialog.accept());
 
-      await page.goto(`${BASE_URL}/app?master_key=lacraia_master_2011`, { waitUntil: 'domcontentloaded' });
+      await page.goto(`${BASE_URL}/app?master_key=chave-de-teste-e2e-local`, { waitUntil: 'domcontentloaded' });
 
       // 1. QR Modal
       await page.click('#btn-cabin-access');
@@ -723,7 +723,7 @@ async function main() {
     await test('Shortcuts & Sticky Miniplayer : Space, Arrows, transport buttons and input isolation', async () => {
       const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
       const page = await context.newPage();
-      await page.goto(`${BASE_URL}/app?master_key=lacraia_master_2011`, { waitUntil: 'domcontentloaded' });
+      await page.goto(`${BASE_URL}/app?master_key=chave-de-teste-e2e-local`, { waitUntil: 'domcontentloaded' });
 
       // Wait for WS connection to stabilize initial state
       await page.waitForFunction(() => document.getElementById('ws-badge')?.classList.contains('badge-live'), { timeout: 8000 });
@@ -779,7 +779,7 @@ async function main() {
       const page = await context.newPage();
 
       // Step 1: Tela zerada (isolated clean cabin with master key)
-      await page.goto(`${BASE_URL}/app?cabin=${cleanCabin}&master_key=lacraia_master_2011`, { waitUntil: 'domcontentloaded' });
+      await page.goto(`${BASE_URL}/app?cabin=${cleanCabin}&master_key=chave-de-teste-e2e-local`, { waitUntil: 'domcontentloaded' });
       await page.waitForTimeout(600);
 
       // Verify clean/empty queue initially
@@ -914,7 +914,7 @@ async function main() {
       const cabinId = `persist_${Date.now()}`;
       const context1 = await browser.newContext({ viewport: { width: 1440, height: 900 } });
       const page1 = await context1.newPage();
-      await page1.goto(`${BASE_URL}/app?cabin=${cabinId}&master_key=lacraia_master_2011`, { waitUntil: 'domcontentloaded' });
+      await page1.goto(`${BASE_URL}/app?cabin=${cabinId}&master_key=chave-de-teste-e2e-local`, { waitUntil: 'domcontentloaded' });
       await page1.waitForTimeout(800);
 
       // Search and Play Now a specific track
@@ -969,7 +969,7 @@ async function main() {
       const cabinId = `hist_e2e_${Date.now()}`;
       const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
       const page = await context.newPage();
-      await page.goto(`${BASE_URL}/app?cabin=${cabinId}&user=TestPassenger&master_key=lacraia_master_2011`, { waitUntil: 'domcontentloaded' });
+      await page.goto(`${BASE_URL}/app?cabin=${cabinId}&user=TestPassenger&master_key=chave-de-teste-e2e-local`, { waitUntil: 'domcontentloaded' });
       await page.waitForTimeout(800);
 
       // Play Now a track (Kraftwerk)
@@ -1013,7 +1013,7 @@ async function main() {
       const cabinId = `starve_e2e_${Date.now()}`;
       const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
       const page = await context.newPage();
-      await page.goto(`${BASE_URL}/app?cabin=${cabinId}&master_key=lacraia_master_2011`, { waitUntil: 'domcontentloaded' });
+      await page.goto(`${BASE_URL}/app?cabin=${cabinId}&master_key=chave-de-teste-e2e-local`, { waitUntil: 'domcontentloaded' });
       await page.waitForTimeout(600);
 
       // Verify #player-starvation-hud exists and is initially hidden
@@ -1274,7 +1274,7 @@ async function main() {
     await test('Exhaustive Stress: Jukebox Input Fuzzing & Malicious Payload Resilience', async () => {
       const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
       const page = await context.newPage();
-      await page.goto(`${BASE_URL}/app?master_key=lacraia_master_2011`, { waitUntil: 'domcontentloaded' });
+      await page.goto(`${BASE_URL}/app?master_key=chave-de-teste-e2e-local`, { waitUntil: 'domcontentloaded' });
       await page.waitForTimeout(400);
 
       const input = page.locator('#enqueue-input');
@@ -1329,8 +1329,8 @@ async function main() {
 
       // Open Cabin Alpha and Cabin Beta simultaneously
       await Promise.all([
-        page1.goto(`${BASE_URL}/app?cabin=${cabin1}&master_key=lacraia_master_2011`, { waitUntil: 'domcontentloaded' }),
-        page2.goto(`${BASE_URL}/app?cabin=${cabin2}&master_key=lacraia_master_2011`, { waitUntil: 'domcontentloaded' }),
+        page1.goto(`${BASE_URL}/app?cabin=${cabin1}&master_key=chave-de-teste-e2e-local`, { waitUntil: 'domcontentloaded' }),
+        page2.goto(`${BASE_URL}/app?cabin=${cabin2}&master_key=chave-de-teste-e2e-local`, { waitUntil: 'domcontentloaded' }),
       ]);
       await Promise.all([page1.waitForTimeout(600), page2.waitForTimeout(600)]);
 
@@ -1384,7 +1384,7 @@ async function main() {
       const soakCabin = `cab_soak_${Date.now()}`;
       const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
       const page = await context.newPage();
-      await page.goto(`${BASE_URL}/app?cabin=${soakCabin}&master_key=lacraia_master_2011`, { waitUntil: 'domcontentloaded' });
+      await page.goto(`${BASE_URL}/app?cabin=${soakCabin}&master_key=chave-de-teste-e2e-local`, { waitUntil: 'domcontentloaded' });
       await page.waitForTimeout(600);
 
       const input = page.locator('#enqueue-input');

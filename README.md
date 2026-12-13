@@ -1,8 +1,8 @@
 # La Craia
 
-[![CCCP Compliant](https://img.shields.io/badge/CCCP-v2.4.0-blue.svg)](https://cccp.2lp.in)
+[![CCCP Compliant](https://img.shields.io/badge/CCCP-compliant-blue.svg)](https://cccp.2lp.in)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPLv3-yellow.svg)](LICENSE)
-[![Normative Standard: GOST 1.0](https://img.shields.io/badge/GOST-SPEC--01-ff0055.svg)](SPEC.md)
+[![Normative Standard: GOST](https://img.shields.io/badge/GOST-SPEC--01-ff0055.svg)](SPEC.md)
 [![Docs](https://img.shields.io/badge/docs-lacraia.2lp.in-green.svg)](https://lacraia.2lp.in)
 
 > **Paredão de Som Livre, Rádio Viva no Talo & Letras no Ritmo da Batida**
@@ -13,7 +13,7 @@ A **La Craia** é um manifesto sonoro de rua: rádio comunitária infinita, pare
 
 ## Technical Specification & GOST Conformance
 
-This repository conforms to the **GOST (General Open Source Standard)** and the **Lumen Implementation Profile** (`profiles/lumen.md`). Complete normative architectural contracts, SQLite data models, WebAudio visualizer mechanics, RBAC multi-cabin security, and testing strategies are defined in:
+This repository conforms to the **GOST (General Open Source Standard)**, Kollontai/Lilya 2.2.0 profile (compiled in `.gost/GOST.md`). Complete normative architectural contracts, SQLite data models, WebAudio visualizer mechanics, RBAC multi-cabin security, and testing strategies are defined in:
 
 👉 **[SPEC-01: La Craia Technical Specification (SPEC.md)](SPEC.md)**
 
@@ -79,7 +79,10 @@ cccp lint
 ### Building & Testing
 
 ```bash
-# Run tests across all Rust crates
+# Testes do motor (sem dependências de sistema)
+cargo test -p lacraia-shared -p lacraia-core
+
+# Workspace completo (exige GTK/WebKit p/ o Dioxus desktop)
 cargo test --workspace
 
 # Lint Rust crates
@@ -125,7 +128,7 @@ Documentation and static assets are automatically published to Cloudflare Worker
 
 ## 📄 Licença
 
-Este projeto é software livre desenvolvido em conformidade com a norma técnica [GOST v3.0.0](.gost/GOST.md) e licenciado sob a [GNU General Public License v3.0](LICENSE) (GPL-3.0-or-later).
+Este projeto é software livre desenvolvido em conformidade com a norma técnica [GOST (perfil Kollontai/Lilya 2.2.0)](.gost/GOST.md) e licenciado sob a [GNU General Public License v3.0](LICENSE) (GPL-3.0-or-later).
 
 | Componente | Licença | Arquivo |
 | :--- | :--- | :--- |
