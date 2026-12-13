@@ -97,6 +97,10 @@ android {
                 rootProject.file("../../site/app"),
                 rootProject.file("../../site/assets")
             )
+            // Core Rust embarcado (lacraia-jni, ticket #91): a .so é
+            // gerada por scripts/build-native-android.sh antes do Gradle
+            // (na CI, passo dedicado do job deploy-apk).
+            jniLibs.srcDirs("src/main/jniLibs")
         }
     }
 }

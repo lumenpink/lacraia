@@ -26,13 +26,20 @@ Lacraia. Trate sempre no feminino: "a La Craia", "da La Craia", "na La Craia".
 
 - `packages/lacraia-core` — motor Rust (Axum + Tokio + rusqlite): daemon,
   fila lookahead, similaridade, resolver de áudio, cabines, micro-relay
-  WebSocket. É lib + binário `lacraia`; **não** há crate `lacraia-server`,
-  cdylib/JNI nem feature `cli-fallback` (isso é desenho futuro na SPEC).
+  WebSocket. É lib + binário `lacraia`; **não** há crate `lacraia-server`
+  nem feature `cli-fallback` (isso é desenho futuro na SPEC). A subida é
+  uma só: `lacraia_core::bootstrap::start_core` (binário, embarcado
+  desktop e JNI usam o mesmo caminho; ticket #91).
 - `packages/lacraia-shared` — modelos, parser LRC, fuzzy, protocolo WS.
+- `packages/lacraia-jni` — ponte JNI fina (cdylib) do core para o Android:
+  `CoreBridge.nativeStart/nativeStop/nativeStatus`, sem lógica própria.
+  A `.so` é gerada por `scripts/build-native-android.sh` (não versionada).
 - `packages/lacraia-app` — console Dioxus (desktop/web). O `embedded_core`
-  existe, mas hoje só é exercitado por teste; o app não sobe o core sozinho.
+  é um adaptador fino sobre o bootstrap compartilhado do core.
 - `packages/lacraia-android` — Kotlin: `:app` é WebView dos assets de
-  `site/app` (sem core embarcado ainda); `:simbiotyka` é o HUD de letras.
+  `site/app` + `CoreService` (ForegroundService mediaPlayback) que sobe o
+  core embarcado em `127.0.0.1:2011` via JNI, com chave master gerada e
+  injetada pelo app; `:simbiotyka` é o HUD de letras.
 - `site/` — portal + cockpit web em `/app`, publicado em lacraia.2lp.in.
   Em `file:` o cockpit aponta a API para `http://localhost:2011`.
 

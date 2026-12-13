@@ -163,7 +163,10 @@ jobs:
     name: "Build Android APKs"
     runs-on: ubuntu-latest
     needs: [test]
-    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    # Também roda em PR (ticket #91): o build do APK com o core nativo
+    # embarcado precisa ser provado antes do merge, não só na main.
+    # Publicação segue restrita a main/tags no job publish.
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'pull_request'
     container:
       image: gambi.2lp.in/lumen/gost-ci-android:latest
     env:
@@ -185,11 +188,27 @@ jobs:
             echo "channel=nightly" >> $GITHUB_OUTPUT
           fi
 
+      - name: "Build Native Core (lacraia-jni) for Android"
+        run: |
+          # NDK da imagem gost-ci-android: tenta os layouts usuais.
+          if [ -z "${ANDROID_NDK_HOME:-}" ]; then
+            for d in "$ANDROID_HOME/ndk-bundle" "$ANDROID_HOME"/ndk/* "${ANDROID_SDK_ROOT:-}/ndk"/*; do
+              if [ -d "$d" ]; then export ANDROID_NDK_HOME="$d"; break; fi
+            done
+          fi
+          echo "ANDROID_NDK_HOME=${ANDROID_NDK_HOME:-<indefinido>}"
+          bash scripts/build-native-android.sh arm64-v8a
+
       - name: "Build Android APKs (Release) (android-apks)"
         run: |
           cd packages/lacraia-android
           chmod +x gradlew
           ./gradlew assembleRelease
+
+      - name: "Verify Native Core Inside APK"
+        run: |
+          unzip -l packages/lacraia-android/app/build/outputs/apk/release/app-release.apk | grep -F "lib/arm64-v8a/liblacraia_jni.so"
+          echo "✔ liblacraia_jni.so presente no APK (arm64-v8a)"
 
       - name: "Collect & Sign APKs"
         run: |

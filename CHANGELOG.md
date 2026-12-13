@@ -11,6 +11,11 @@ commits e tickets da Gambi. Não inventar retroativamente.
   /api/config` sem expor a chave, healthcheck do compose corrigido para
   `/health`, `AGENTS.md` versionado no lugar dos symlinks para
   `.antigravity/`, saneamento documental factual e `Cargo.lock` versionado.
+- Standalone Android (ticket #91): bootstrap do core extraído para a lib
+  (`start_core` compartilhado entre servidor, embarcado e JNI), crate
+  `lacraia-jni` (cdylib), `CoreService` ForegroundService no `:app`
+  subindo o core em `127.0.0.1:2011`, chave master gerada/injetada pelo
+  app, oxipipe sem native-tls/OpenSSL (rustls) para cross-compilar.
 - Resolver híbrido (ticket #87): oxipipe (cliente VisionOS) como tier
   principal no lugar do rustypipe, download direto do stream para
   `.webm`/`.m4a` sem ffmpeg nos dois tiers (fallback yt-dlp do servidor sem
