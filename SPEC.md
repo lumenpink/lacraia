@@ -72,11 +72,11 @@ O workspace desacopla a lógica do motor das cascas de execução para permitir 
 
 ### 3.2 `packages/lacraia-core` (Rust Crate — `lib` & `bin`)
 
-> **Estado real (2026-12-13):** compila como biblioteca Rust + binário `lacraia`. Não há `cdylib`, JNI, `ffi` nem feature `cli-fallback` no código atual — são desenho futuro para o standalone Android. O fallback yt-dlp/ffmpeg hoje é invocado diretamente pelo resolver quando os binários existem no sistema.
+> **Estado real (2026-12-13):** compila como biblioteca Rust + binário `lacraia`. Não há `cdylib`, JNI, `ffi` nem feature `cli-fallback` no código atual — são desenho futuro para o standalone Android. O resolver usa oxipipe (fork do RustyPipe, cliente VisionOS, pinado por rev) baixando o stream nativo `.webm`/`.m4a` direto, sem ffmpeg; o fallback yt-dlp do modo servidor também baixa formato nativo, sem `-x`.
 - **Papel:** Biblioteca central contendo todo o motor de streaming, persistência e sincronização. Compila como biblioteca Rust (`rlib`) para o servidor/desktop e como biblioteca dinâmica C-ABI (`liblacraia_core.so`) via `cargo-ndk` para embarque nativo no Android via JNI.
 - **Cargo Features:**
   - `default = []`: Extração 100% nativa em Rust (zero dependência de Python ou binários externos).
-  - `cli-fallback`: Habilita a invocação de subprocessos `yt-dlp` e `ffmpeg` como último recurso de extração.
+  - `cli-fallback` (desenho futuro): habilitaria o subprocesso `yt-dlp` como último recurso; hoje o fallback é invocado diretamente quando o binário existe, sem ffmpeg.
 - **Componentes:**
   - `db`: Persistência SQLite (`lacraia.sqlite`), grafo de similaridade, cabines, histórico, inventário de cache e algoritmo de expurgo LRFU.
   - `resolver`: Motor de resolução em cascata (Cache Local -> Paredão Matriz Remoto -> Rust Innertube/Piped -> CLI Fallback opcional).
@@ -117,7 +117,7 @@ Ao compartilhar a `lacraia-core` entre o servidor e o aplicativo, a La Craia ope
    - O próprio celular serve a interface web `/app` e o QR Code de embarque para passageiros próximos enfileirarem cantigas sem precisarem instalar aplicativo nem possuir servidor dedicado.
 3. **Modo 3 — Federado com Servidor Doméstico (*Paredão Matriz* via Internet):**
    - Usuárias que possuem o binário `lacraia` rodando em casa configuram a `upstream_server_url` e o token de acesso em `system_settings`.
-   - Na rua (4G/5G), o app continua operando localmente sem engasgos, mas utiliza o servidor doméstico pela internet como fonte primária de arquivos `.opus` já cacheados e como delegador de extração `yt-dlp`.
+   - Na rua (4G/5G), o app continua operando localmente sem engasgos, mas utiliza o servidor doméstico pela internet como fonte primária de arquivos de áudio já cacheados e como delegador de extração `yt-dlp`.
 
 ---
 
@@ -163,22 +163,22 @@ A resolução de áudio opera em modo *Store-and-Forward* (pré-download integra
                        │ (MISS)
                        ▼
            ┌───────────────────────────┐
-           │ Tier 0.5: Paredão Matriz  │ ──(Configurado?)──► Puxa .opus do Server de Casa
+           │ Tier 0.5: Paredão Matriz  │ ──(Configurado?)──► Puxa áudio do Server de Casa
            └───────────────────────────┘                     ou delega /api/resolve
                        │ (Offline / Sem Server)
                        ▼
            ┌───────────────────────────┐
-           │ Tier 1: Rust Innertube    │ ──► RustyPipe + Perfis de extractor-manifest.json
+           │ Tier 1: Rust Innertube    │ ──► oxipipe/VisionOS, stream nativo sem ffmpeg
            └───────────────────────────┘
                        │ (Falha / Rate Limit 429)
                        ▼
            ┌───────────────────────────┐
            │ Tier 2: Rust Piped API    │ ──► Streams via Instâncias Públicas do Manifesto
            └───────────────────────────┘
-                       │ (Falha & yt-dlp/ffmpeg presentes)
+                       │ (Falha & yt-dlp presente, modo servidor)
                        ▼
            ┌───────────────────────────┐
-           │ Tier 3: CLI yt-dlp/ffmpeg │ ──► yt-dlp (android) + remux copy (-c:a copy)
+           │ Tier 3: CLI yt-dlp        │ ──► formato nativo .webm/.m4a, sem -x
            └───────────────────────────┘
 
 ### 6.1 Sobrevivência Single-Dev: Manifesto Remoto Quente (`extractor-manifest.json`) — desenho futuro
@@ -190,7 +190,7 @@ Para evitar que alterações nos desafios anti-bot do YouTube exijam recompilaç
 
 ### 6.2 Ingestão Zero-Transcode e Compatibilidade Nativa de Containers
 - **No Mobile e Desktop Standalone:** Os fluxos de áudio extraídos no Tier 1 e Tier 2 (`itag 251` Opus em container WebM ou `itag 140` AAC/M4A) são baixados via requisições de janela (`Range: bytes=0-10485759`) com concorrência limitada a no máximo 2 downloads simultâneos com jitter, sendo persistidos diretamente em disco sem invocação do `ffmpeg`. Os motores de áudio modernos (HTML5 `<audio>`, Android `Media3`/`ExoPlayer` e WebKit) decodificam WebM/Opus nativamente.
-- **No Servidor (com `ffmpeg` no sistema):** Quando o `ffmpeg` está presente, fluxos nativos em Opus utilizam cópia direta de stream (`-c:a copy`), concluindo o remux em menos de 300 ms sem re-encoding por software.
+- **No Servidor:** o mesmo caminho sem ffmpeg; o fallback yt-dlp baixa `ba[ext=webm]/ba[ext=m4a]` nativo, sem `-x`. Cache legado `.opus` continua legível e servido como `audio/ogg`; `.webm` é servido como `audio/webm; codecs=opus` com Range.
 
 ---
 

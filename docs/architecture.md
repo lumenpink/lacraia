@@ -27,7 +27,7 @@ The repository is structured as a monorepo with Rust crates and an Android Kotli
 ```
 [ External Data Sources ]
   ├── Last.fm API (Acoustic similarity graph)
-  ├── YouTube Audio Stream (Sanitized extraction via yt-dlp / ffmpeg)
+  ├── YouTube Audio Stream (oxipipe/VisionOS native download, yt-dlp server fallback)
   └── LRCLIB API (Synchronized .lrc lyrics metadata)
             │
             ▼
@@ -113,23 +113,23 @@ LIMIT ?2;
 
 ---
 
-## 5. Media Resolution & Local Opus Cache (`resolver.rs`)
+## 5. Media Resolution & Local Native-Format Cache (`resolver.rs`)
 
 `lacraia-core` implements a resilient multi-tier cascaded architecture to resolve raw audio streams and extract clean Opus tracks for offline delivery:
 
 1. **Tier 1 — Instant SQLite & Disk Cache Verification:**
-   Before firing external network queries, the resolver inspects `tracks.cached_path` in SQLite. If the `.opus` file exists on disk, it returns immediately with zero network latency.
-2. **Tier 2 — Native Rust Innertube Extractor (`rustypipe`):**
-   Executes direct, asynchronous queries against YouTube Music and YouTube via the pure Rust crate `rustypipe`. Streams are verified against fuzzy duration ($\Delta t \le 15\text{s}$) and studio title filters, then fetched and converted to Opus via `ffmpeg`.
-3. **Tier 3 — CLI Fallback (`yt-dlp` + `ffmpeg` with Android Client):**
-   If native extraction encounters upstream signature changes, SABR experiments, rate limits, or botguard challenges, the resolver automatically falls back to `yt-dlp` with `--extractor-args "youtube:player_client=android"` to bypass visionOS/web CDN 403 Forbidden blocks.
+   Before firing external network queries, the resolver inspects `tracks.cached_path` in SQLite. If a cached file (`.webm`, `.m4a`, or legacy `.opus`) exists on disk, it returns immediately with zero network latency.
+2. **Tier 1 — Native Rust Innertube Extractor (`oxipipe`, VisionOS client):**
+   Fork of RustyPipe pinned by rev. Streams are verified against fuzzy duration ($\Delta t \le 15\text{s}$) and studio title filters, then downloaded directly in 1 MiB Range windows to the native `.webm`/`.m4a` cache file — no ffmpeg, no remux, same code standalone and server.
+3. **Tier 3 — CLI Fallback (`yt-dlp`, server mode only):**
+   If native extraction fails, the resolver falls back to the system `yt-dlp` downloading the native format (`ba[ext=webm]/ba[ext=m4a]/ba/bestaudio`, no `-x`, no ffmpeg).
 4. **Search & Fuzzy Sanitization:**
    * **Operator-Safe Search Queries:** Queries sanitize literal hyphens and dots (`format!("{} {} audio")`) avoiding Google/YouTube search engine negation (`-`) tokens that previously suppressed results.
    * **Title Lexical Matching:** Verifies token overlap (`is_title_matching`) with diacritic stripping (`strip_accents`) to eliminate false-positive candidates with unrelated titles.
    * **Duration Discrepancy Filter:** Rejects results where $\Delta t = |t_{\text{obtained}} - t_{\text{expected}}| > 15\text{s}$.
    * **Title Noise Filter:** Drops items containing `live`, `ao vivo`, `cover`, `tribute`, `10 hours`, or unrequested `remix`.
 5. **Static Range Delivery:**
-   Exposed over `/cache/{track_id}.opus` with native HTTP Range Request support (`206 Partial Content`) for immediate seeking in the frontend player.
+   Exposed over `/cache/{filename}` (`.webm`/`.m4a`/legacy `.opus`) with `audio/webm; codecs=opus` / `audio/mp4` / `audio/ogg` content types and HTTP Range support (`206 Partial Content`) for immediate seeking in the frontend player.
 
 > 🦂 **[ VENENO NA CARNE ]**  
 > Áudios com discrepância temporal, operadores de exclusão acidentais ou títulos adulterados são descartados sem piedade. O filtro de pureza léxica garante a versão de estúdio original.
@@ -147,7 +147,7 @@ LIMIT ?2;
 3. **Failure Containment & Loop Prevention:**
    If media resolution fails for an unavailable or invalid track, `QueueDaemon` immediately transitions the entry to `failed` state via `db.mark_failed(track_id)`. This prevents infinite pre-caching retry loops while preserving cabin playback flow.
 4. **Proactive Background Caching:**
-   Triggers `MediaResolver::resolve_and_cache` before the current track finishes. Once the `.opus` file is saved to disk, the database updates the queue state from `pending` to `cached`.
+   Triggers `MediaResolver::resolve_and_cache` before the current track finishes. Once the native cache file is saved to disk, the database updates the queue state from `pending` to `cached`.
 5. **Continuous Infinity Playback & Network Resilience:**
    By maintaining a 5-track lookahead window with pre-cached Opus streams, playback never halts. When a song finishes naturally (`audio.ended`) or the pilot clicks Next, the next song plays with 0ms latency, and the autopilot immediately replenishes the 5th upcoming slot, keeping the buffer perpetually full.
 
@@ -161,7 +161,7 @@ LIMIT ?2;
 `lacraia-app` and the soundwall web console deliver unified, high-power sound across all endpoints:
 
 1. **HTML5 Audio Engine (`audio-engine`):**
-   Connects dynamically to `/cache/{track_id}.opus` streams, executing real audio playback (`audio.play()`, `audio.pause()`) in full synchronization with WebSocket telemetries and gain slider controls (clamped from 0 to 11). On-demand stream resolution (`/api/resolve`) runs automatically if a song is promoted before pre-caching finishes.
+   Connects dynamically to `/cache/{filename}` streams, executing real audio playback (`audio.play()`, `audio.pause()`) in full synchronization with WebSocket telemetries and gain slider controls (clamped from 0 to 11). On-demand stream resolution (`/api/resolve`) runs automatically if a song is promoted before pre-caching finishes.
 2. **MediaSession API Synchronization:**
    Registers active song metadata (`title`, `artist`, `album`, and 512x512 artwork) directly on `navigator.mediaSession` when running in browser / PWA mode.
 3. **OS Lockscreen & Keybinding Handlers:**
@@ -293,7 +293,7 @@ To prevent blind spots in offline performance and audit track download provenanc
 2. **`cache_resolution_attempts` (Execution Attempt Log):**
    * Captures every resolution attempt (successes and failures alike) across all tiers:
      * `tier_0_local`: Local filesystem or database cache hits.
-     * `tier_1_direct`: Direct native YouTube Music queries via RustyPipe.
+     * `tier_1_direct`: Direct native YouTube Music queries via oxipipe/VisionOS.
      * `tier_2_ytdlp_web`: Web-client fallback queries.
      * `tier_3_ytdlp_android`: Android client extraction fallback via yt-dlp.
    * Records exact latency (`duration_ms`), exit codes, error classifications (`RUSTYPIPE_FAILED`, `YTDLP_FAILED`), captured command output/stderr, bytes received, and validation status.
@@ -304,17 +304,11 @@ To prevent blind spots in offline performance and audit track download provenanc
 
 ---
 
-## 15. Fast Stream Remuxing & Zero-Transcode Audio Ingestion
+## 15. Zero-Transcode, Zero-Remux Audio Ingestion
 
-To support burst prefetching during transient connectivity windows without saturating CPU threads or heating vehicle host hardware:
-
-1. **Native Opus Detection:**
-   * `MediaResolver` inspects stream audio codec metadata (`AudioCodec::Opus`) delivered by RustyPipe or yt-dlp (`ba[acodec=opus]/ba`).
-2. **Zero-Transcode Stream Copy:**
-   * When streams are natively Opus, FFmpeg executes with `-c:a copy` rather than `-c:a libopus -b:a 128k`.
-   * Remuxing into local `.opus` container finishes in under 300 milliseconds (up to 600x realtime), slashing CPU usage by over 90% and preserving battery life.
-3. **Graceful Fallback Transcode:**
-   * Non-Opus streams fall back to software encoding (`-c:a libopus -b:a 128k`) ensuring universal playback compatibility.
+1. **Native format only:** the resolver caches the stream exactly as delivered — Opus in `.webm` (preferred) or AAC in `.m4a`. No ffmpeg subprocess exists in the resolution path, in either tier.
+2. **Range-window download:** tier 1 downloads in 1 MiB `Range` windows to a `.part` file, validates the byte count, then renames into the cache.
+3. **Legacy cache:** pre-existing `.opus` files remain readable and servable; new resolutions never produce them.
 
 ---
 

@@ -11,3 +11,8 @@ commits e tickets da Gambi. Não inventar retroativamente.
   /api/config` sem expor a chave, healthcheck do compose corrigido para
   `/health`, `AGENTS.md` versionado no lugar dos symlinks para
   `.antigravity/`, saneamento documental factual e `Cargo.lock` versionado.
+- Resolver híbrido (ticket #87): oxipipe (cliente VisionOS) como tier
+  principal no lugar do rustypipe, download direto do stream para
+  `.webm`/`.m4a` sem ffmpeg nos dois tiers (fallback yt-dlp do servidor sem
+  `-x`), cache com content-types de áudio corretos e legado `.opus`
+  preservado.

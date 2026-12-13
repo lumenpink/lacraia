@@ -2819,9 +2819,9 @@ dependencies = [
  "chrono",
  "futures",
  "lacraia-shared",
+ "oxipipe",
  "reqwest",
  "rusqlite",
- "rustypipe",
  "semver",
  "serde",
  "serde_json",
@@ -3560,6 +3560,34 @@ checksum = "9aa2b01e1d916879f73a53d01d1d6cee68adbb31d6d9177a8cfce093cced1d50"
 dependencies = [
  "futures-core",
  "pin-project-lite",
+]
+
+[[package]]
+name = "oxipipe"
+version = "0.11.4"
+source = "git+https://github.com/oxistream/oxipipe?rev=fa60bebe505c02275dafcd4dfa08f5d2692a6f69#fa60bebe505c02275dafcd4dfa08f5d2692a6f69"
+dependencies = [
+ "data-encoding",
+ "fancy-regex",
+ "localzone",
+ "once_cell",
+ "phf 0.11.3",
+ "rand 0.9.5",
+ "regex",
+ "reqwest",
+ "ress",
+ "rquickjs",
+ "serde",
+ "serde_json",
+ "serde_plain",
+ "serde_with",
+ "sha1",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tracing",
+ "url",
+ "urlencoding",
 ]
 
 [[package]]
@@ -4423,35 +4451,6 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
-
-[[package]]
-name = "rustypipe"
-version = "0.11.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3bf8d7c42ac7860a078f63f90d6513dd3833585337e65b5fca9f74ddba2d59ef"
-dependencies = [
- "data-encoding",
- "fancy-regex",
- "localzone",
- "once_cell",
- "phf 0.11.3",
- "rand 0.9.5",
- "regex",
- "reqwest",
- "ress",
- "rquickjs",
- "serde",
- "serde_json",
- "serde_plain",
- "serde_with",
- "sha1",
- "thiserror 2.0.21",
- "time",
- "tokio",
- "tracing",
- "url",
- "urlencoding",
-]
 
 [[package]]
 name = "ryu"

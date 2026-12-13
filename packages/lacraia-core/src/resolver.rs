@@ -4,7 +4,7 @@ use lacraia_shared::{
     CacheResolutionAttempt,
 };
 use rustypipe::client::RustyPipe;
-use rustypipe::model::{AudioCodec, TrackItem};
+use rustypipe::model::{AudioCodec, AudioFormat, TrackItem};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -34,6 +34,16 @@ pub struct TrackResolution {
     pub duration_sec: u64,
     pub stream_url: String,
     pub cache_path: String,
+}
+
+/// Arquivo de áudio já persistido no cache, no formato nativo do stream
+/// (`.webm` Opus ou `.m4a` AAC), sem remux/transcodificação.
+#[derive(Debug, Clone)]
+struct ResolvedFile {
+    duration_sec: u64,
+    filename: String,
+    path: PathBuf,
+    codec: &'static str,
 }
 
 #[derive(Debug, Deserialize)]
@@ -91,17 +101,142 @@ impl MediaResolver {
         ]
     }
 
-    pub fn build_ytdlp_download_args(target_path_str: &str, video_url: &str) -> Vec<String> {
+    /// Args de download do yt-dlp (fallback do modo servidor): formato
+    /// nativo (`.webm` Opus ou `.m4a` AAC), sem `-x` — nada de ffmpeg
+    /// no caminho de resolução. `target_template` deve conter `%(ext)s`.
+    pub fn build_ytdlp_download_args(target_template: &str, video_url: &str) -> Vec<String> {
         vec![
             "-f".to_string(),
-            "ba[acodec=opus]/ba/bestaudio".to_string(),
-            "-x".to_string(),
-            "--audio-format".to_string(),
-            "opus".to_string(),
+            "ba[ext=webm]/ba[ext=m4a]/ba/bestaudio".to_string(),
+            "--no-playlist".to_string(),
             "-o".to_string(),
-            target_path_str.to_string(),
+            target_template.to_string(),
             video_url.to_string(),
         ]
+    }
+
+    /// Extensão do cache para o formato nativo do stream.
+    pub fn extension_for_format(format: AudioFormat) -> &'static str {
+        match format {
+            AudioFormat::Webm => "webm",
+            AudioFormat::M4a => "m4a",
+            _ => "webm",
+        }
+    }
+
+    /// Nome do codec gravado na telemetria/cache a partir da extensão.
+    /// `.opus` é o cache legado (remux antigo) e continua aceito na leitura.
+    pub fn codec_for_extension(ext: &str) -> &'static str {
+        match ext.to_ascii_lowercase().as_str() {
+            "webm" | "opus" => "opus",
+            "m4a" => "aac",
+            _ => "unknown",
+        }
+    }
+
+    /// Extensões aceitas na leitura do cache, em ordem de preferência.
+    pub const CACHE_EXTENSIONS: [&'static str; 3] = ["webm", "m4a", "opus"];
+
+    /// Baixa o stream direto para `target_path` em janelas Range de 1 MiB
+    /// (o CDN paceia downloads grandes sem range), escrevendo em `.part`
+    /// e renomeando só com o tamanho conferido. Sem subprocesso.
+    async fn download_stream_direct(
+        url: &str,
+        expected_size: u64,
+        target_path: &Path,
+    ) -> Result<u64, String> {
+        use tokio::io::AsyncWriteExt;
+
+        let client = reqwest::Client::builder()
+            .user_agent("Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15")
+            .build()
+            .map_err(|e| format!("Failed to build HTTP client: {}", e))?;
+        if let Some(parent) = target_path.parent() {
+            tokio::fs::create_dir_all(parent)
+                .await
+                .map_err(|e| format!("Failed to create cache dir: {}", e))?;
+        }
+        let part_path = target_path.with_extension(format!(
+            "{}.part",
+            target_path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("bin")
+        ));
+        let mut file = tokio::fs::File::create(&part_path)
+            .await
+            .map_err(|e| format!("Failed to create {}: {}", part_path.display(), e))?;
+
+        const RANGE_CHUNK: u64 = 1024 * 1024;
+        let mut downloaded: u64 = 0;
+        let result = async {
+            loop {
+                // Sem Referer e com UA coerente com o cliente VisionOS:
+                // a URL assinada do CDN devolve 403 com UA/Referer de
+                // outro cliente (verificado no smoke do #87).
+                let mut req = client.get(url);
+                if expected_size > 0 {
+                    if downloaded >= expected_size {
+                        break;
+                    }
+                    let end = (downloaded + RANGE_CHUNK - 1).min(expected_size - 1);
+                    req = req.header(
+                        reqwest::header::RANGE,
+                        format!("bytes={}-{}", downloaded, end),
+                    );
+                }
+                let resp = req
+                    .send()
+                    .await
+                    .map_err(|e| format!("Stream download request failed: {}", e))?;
+                if !resp.status().is_success() {
+                    return Err(format!(
+                        "Stream download failed with HTTP {}",
+                        resp.status()
+                    ));
+                }
+                let bytes = resp
+                    .bytes()
+                    .await
+                    .map_err(|e| format!("Stream download body failed: {}", e))?;
+                if bytes.is_empty() {
+                    break;
+                }
+                file.write_all(&bytes)
+                    .await
+                    .map_err(|e| format!("Failed writing cache file: {}", e))?;
+                downloaded += bytes.len() as u64;
+                if expected_size == 0 {
+                    break;
+                }
+            }
+            file.flush()
+                .await
+                .map_err(|e| format!("Failed flushing cache file: {}", e))?;
+            Ok::<(), String>(())
+        }
+        .await;
+
+        drop(file);
+        if let Err(e) = result {
+            let _ = tokio::fs::remove_file(&part_path).await;
+            return Err(e);
+        }
+        if expected_size > 0 && downloaded != expected_size {
+            let _ = tokio::fs::remove_file(&part_path).await;
+            return Err(format!(
+                "Stream download incomplete: {} of {} bytes",
+                downloaded, expected_size
+            ));
+        }
+        if downloaded == 0 {
+            let _ = tokio::fs::remove_file(&part_path).await;
+            return Err("Stream download produced an empty file".to_string());
+        }
+        tokio::fs::rename(&part_path, target_path)
+            .await
+            .map_err(|e| format!("Failed to finalize cache file: {}", e))?;
+        Ok(downloaded)
     }
 
     /// Evaluates whether a search candidate satisfies duration delta (<=15s) and noise filter.
@@ -128,26 +263,19 @@ impl MediaResolver {
         true
     }
 
-    /// Returns ffmpeg transcoding/remuxing arguments based on whether the input audio stream is already Opus.
-    pub fn ffmpeg_audio_codec_args(is_opus: bool) -> Vec<&'static str> {
-        if is_opus {
-            vec!["-c:a", "copy"]
-        } else {
-            vec!["-c:a", "libopus", "-b:a", "128k"]
-        }
-    }
-
-    /// Primary resolver attempt using native Rust crate (RustyPipe)
+    /// Tier principal: oxipipe (fork do RustyPipe, cliente VisionOS),
+    /// mesmo código no standalone e no servidor. Baixa o stream nativo
+    /// direto para o cache, sem ffmpeg/remux.
     async fn resolve_via_rustypipe(
         &self,
         artist: &str,
         title: &str,
         expected_duration_sec: u64,
-        target_path: &Path,
-    ) -> Result<u64, String> {
+        cache_stem: &str,
+    ) -> Result<ResolvedFile, String> {
         let query = format!("{} {}", artist, title);
         info!(
-            "MediaResolver (Tier 2): Querying YouTube Music via native RustyPipe for '{}'",
+            "MediaResolver (Tier 1): Querying YouTube Music via oxipipe/VisionOS for '{}'",
             query
         );
 
@@ -156,7 +284,7 @@ impl MediaResolver {
             .query()
             .music_search::<TrackItem, _>(&query, None)
             .await
-            .map_err(|e| format!("RustyPipe music search failed: {}", e))?;
+            .map_err(|e| format!("oxipipe music search failed: {}", e))?;
 
         let mut candidate_id = None;
         let mut candidate_duration = expected_duration_sec;
@@ -165,7 +293,7 @@ impl MediaResolver {
             let duration_sec = item.duration.unwrap_or(expected_duration_sec as u32) as u64;
             if Self::evaluate_candidate(&item.name, duration_sec, title, expected_duration_sec) {
                 info!(
-                    "RustyPipe candidate accepted: '{}' ({}s) [id={}]",
+                    "oxipipe candidate accepted: '{}' ({}s) [id={}]",
                     item.name, duration_sec, item.id
                 );
                 candidate_id = Some(item.id);
@@ -173,7 +301,7 @@ impl MediaResolver {
                 break;
             } else {
                 info!(
-                    "RustyPipe candidate rejected: '{}' ({}s)",
+                    "oxipipe candidate rejected: '{}' ({}s)",
                     item.name, duration_sec
                 );
             }
@@ -188,7 +316,7 @@ impl MediaResolver {
                     .query()
                     .search::<rustypipe::model::VideoItem, _>(&query)
                     .await
-                    .map_err(|e| format!("RustyPipe fallback video search failed: {}", e))?;
+                    .map_err(|e| format!("oxipipe fallback video search failed: {}", e))?;
 
                 let mut found = None;
                 for item in yt_search.items.items {
@@ -199,82 +327,67 @@ impl MediaResolver {
                     }
                 }
                 let (id, d) = found.ok_or_else(|| {
-                    "No candidate matched fuzzy duration/filter in RustyPipe".to_string()
+                    "No candidate matched fuzzy duration/filter in oxipipe".to_string()
                 })?;
                 candidate_duration = d;
                 id
             }
         };
 
-        info!(
-            "RustyPipe fetching player stream for video ID: {}",
-            video_id
-        );
+        info!("oxipipe fetching player stream for video ID: {}", video_id);
         let player = self
             .rp
             .query()
             .player(&video_id)
             .await
-            .map_err(|e| format!("RustyPipe player query failed: {}", e))?;
+            .map_err(|e| format!("oxipipe player query failed: {}", e))?;
 
         let audio_stream = player
             .audio_streams
             .iter()
-            .find(|s| s.codec == AudioCodec::Opus)
-            .or_else(|| player.audio_streams.first())
+            .filter(|s| s.codec == AudioCodec::Opus)
+            .max_by_key(|s| s.bitrate)
+            .or_else(|| player.audio_streams.iter().max_by_key(|s| s.bitrate))
             .cloned()
-            .ok_or_else(|| "No suitable audio stream found in RustyPipe response".to_string())?;
+            .ok_or_else(|| "No suitable audio stream found in oxipipe response".to_string())?;
 
-        let stream_url = audio_stream.url;
-        let is_opus = audio_stream.codec == AudioCodec::Opus;
-        let codec_args = Self::ffmpeg_audio_codec_args(is_opus);
+        let ext = Self::extension_for_format(audio_stream.format);
+        let filename = format!("{}.{}", cache_stem, ext);
+        let target_path = self.cache_dir.join(&filename);
         info!(
-            "RustyPipe saving stream to target (is_opus={}, codec_args={:?})",
-            is_opus, codec_args
-        );
-
-        // Remux or transcode stream to target Opus file using ffmpeg with browser User-Agent and headers
-        let mut ffmpeg_cmd = TokioCommand::new("ffmpeg");
-        ffmpeg_cmd.args([
-            "-y",
-            "-headers", "Referer: https://music.youtube.com/\r\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36\r\n",
-            "-user_agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
-            "-i", &stream_url,
-        ]);
-        ffmpeg_cmd.args(&codec_args);
-        ffmpeg_cmd.arg(target_path.to_str().unwrap());
-
-        let child = ffmpeg_cmd
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("Failed to spawn ffmpeg: {}", e))?;
-
-        let output = child
-            .wait_with_output()
-            .await
-            .map_err(|e| format!("ffmpeg execution error: {}", e))?;
-
-        if !output.status.success() {
-            let err = String::from_utf8_lossy(&output.stderr);
-            return Err(format!("ffmpeg transcoding error: {}", err));
-        }
-
-        info!(
-            "RustyPipe: successfully saved and transcoded to {}",
+            "oxipipe downloading native stream itag={} codec={:?} format={:?} size={} to {}",
+            audio_stream.itag,
+            audio_stream.codec,
+            audio_stream.format,
+            audio_stream.size,
             target_path.display()
         );
-        Ok(candidate_duration)
+
+        let downloaded =
+            Self::download_stream_direct(&audio_stream.url, audio_stream.size, &target_path)
+                .await?;
+        info!(
+            "oxipipe: saved {} bytes to {} without remux",
+            downloaded,
+            target_path.display()
+        );
+        Ok(ResolvedFile {
+            duration_sec: candidate_duration,
+            filename,
+            path: target_path,
+            codec: Self::codec_for_extension(ext),
+        })
     }
 
-    /// Secondary fallback resolver using yt-dlp CLI
+    /// Fallback do modo servidor: yt-dlp do sistema baixando o formato
+    /// nativo (sem `-x`, sem ffmpeg). Não é o caminho do standalone.
     async fn resolve_via_ytdlp(
         &self,
         artist: &str,
         title: &str,
         expected_duration_sec: u64,
-        target_path_str: &str,
-    ) -> Result<u64, ResolverError> {
+        cache_stem: &str,
+    ) -> Result<ResolvedFile, ResolverError> {
         info!(
             "MediaResolver (Tier 3 Fallback): Searching audio candidate via yt-dlp for '{} - {}'",
             artist, title
@@ -351,12 +464,14 @@ impl MediaResolver {
             .webpage_url
             .unwrap_or_else(|| format!("https://www.youtube.com/watch?v={}", candidate.id));
 
+        let stem_path = self.cache_dir.join(cache_stem);
+        let target_template = format!("{}.%(ext)s", stem_path.to_string_lossy());
         info!(
-            "Extracting audio via yt-dlp from {} to {}",
-            video_url, target_path_str
+            "Extracting native audio via yt-dlp from {} to {}",
+            video_url, target_template
         );
 
-        let dl_args = Self::build_ytdlp_download_args(target_path_str, &video_url);
+        let dl_args = Self::build_ytdlp_download_args(&target_template, &video_url);
         let dl_output = TokioCommand::new(&self.ytdlp_bin)
             .args(&dl_args)
             .stdout(Stdio::piped())
@@ -372,15 +487,43 @@ impl MediaResolver {
             )));
         }
 
+        // O yt-dlp escolhe a extensão nativa; localizar o arquivo gerado.
+        let mut found: Option<(String, PathBuf)> = None;
+        for ext in Self::CACHE_EXTENSIONS {
+            let candidate_path = self.cache_dir.join(format!("{}.{}", cache_stem, ext));
+            if candidate_path.exists()
+                && std::fs::metadata(&candidate_path)
+                    .map(|m| m.len() > 0)
+                    .unwrap_or(false)
+            {
+                found = Some((format!("{}.{}", cache_stem, ext), candidate_path));
+                break;
+            }
+        }
+        let (filename, path) = found.ok_or_else(|| {
+            ResolverError::ExtractionFailed(
+                "yt-dlp finished without producing a native .webm/.m4a cache file".to_string(),
+            )
+        })?;
+        let ext = filename.rsplit('.').next().unwrap_or_default().to_string();
+
         let final_duration_sec = candidate
             .duration
             .map(|d| d as u64)
             .unwrap_or(expected_duration_sec);
 
-        Ok(final_duration_sec)
+        Ok(ResolvedFile {
+            duration_sec: final_duration_sec,
+            filename,
+            path,
+            codec: Self::codec_for_extension(&ext),
+        })
     }
 
-    /// Resolves and caches a track into /cache/{track_id}.opus with tier 1 (cache), tier 2 (rustypipe) and tier 3 (yt-dlp)
+    /// Resolve e cacheia a faixa em `/cache/{stem}.webm` (Opus) ou
+    /// `.m4a` (AAC), formato nativo sem ffmpeg: tier 0 cache (inclui
+    /// `.opus` legado), tier 1 oxipipe/VisionOS, fallback yt-dlp do
+    /// modo servidor.
     pub async fn resolve_and_cache(
         &self,
         artist: &str,
@@ -395,12 +538,7 @@ impl MediaResolver {
             artist.to_lowercase().trim(),
             title.to_lowercase().trim()
         );
-        let safe_filename = format!(
-            "{}.opus",
-            track_id.replace(|c: char| !c.is_alphanumeric(), "_")
-        );
-        let target_path = self.cache_dir.join(&safe_filename);
-        let target_path_str = target_path.to_string_lossy().to_string();
+        let cache_stem = track_id.replace(|c: char| !c.is_alphanumeric(), "_");
 
         // 1. Check if DB already knows a cached_path for this track (either track_id or raw_track_id or artist/title)
         let db_existing = self
@@ -436,12 +574,15 @@ impl MediaResolver {
                     let hit_file = hit
                         .file_name()
                         .and_then(|n| n.to_str())
-                        .unwrap_or(&safe_filename)
+                        .unwrap_or(&cache_stem)
                         .to_string();
                     let hit_path_str = hit.to_string_lossy().to_string();
                     info!(
                         "Tier 0 Cache hit for track '{}' from DB record at {}",
                         track_id, hit_path_str
+                    );
+                    let hit_codec = Self::codec_for_extension(
+                        hit.extension().and_then(|e| e.to_str()).unwrap_or_default(),
                     );
                     let file_size_bytes = std::fs::metadata(&hit).map(|m| m.len()).unwrap_or(0);
                     let now = chrono::Utc::now().timestamp();
@@ -451,7 +592,7 @@ impl MediaResolver {
                         file_path: hit_path_str.clone(),
                         file_size_bytes,
                         duration_sec: existing.duration_sec,
-                        audio_codec: "opus".to_string(),
+                        audio_codec: hit_codec.to_string(),
                         hit_count: 1,
                         last_served_at: now,
                         created_at: now,
@@ -485,28 +626,34 @@ impl MediaResolver {
             }
         }
 
-        // 2. Check local cache hit in filesystem
-        let found_path = if target_path.exists() {
-            Some((safe_filename.clone(), target_path.clone()))
-        } else {
-            let lower_target = safe_filename.to_lowercase();
-            let alt_path = self.cache_dir.join(&lower_target);
-            if alt_path.exists() {
-                Some((lower_target, alt_path))
-            } else {
-                // Fuzzy check in cache_dir: ignore accents & case in filenames
-                let mut matched = None;
+        // 2. Cache no filesystem: qualquer extensão aceita (.webm/.m4a
+        // novos, .opus legado), com fuzzy de acentos/caixa no nome.
+        let found_path = {
+            let mut found = None;
+            for ext in Self::CACHE_EXTENSIONS {
+                let name = format!("{}.{}", cache_stem, ext);
+                let path = self.cache_dir.join(&name);
+                if path.exists() {
+                    found = Some((name, path));
+                    break;
+                }
+            }
+            if found.is_none() {
                 if let Ok(entries) = std::fs::read_dir(&self.cache_dir) {
                     for entry in entries.flatten() {
                         let name = entry.file_name().to_string_lossy().to_string();
-                        if strip_accents(&name).to_lowercase() == safe_filename {
-                            matched = Some((name, entry.path()));
+                        let normalized = strip_accents(&name).to_lowercase();
+                        if Self::CACHE_EXTENSIONS
+                            .iter()
+                            .any(|ext| normalized == format!("{}.{}", cache_stem, ext))
+                        {
+                            found = Some((name, entry.path()));
                             break;
                         }
                     }
                 }
-                matched
             }
+            found
         };
 
         if let Some((hit_file, hit_path)) = found_path {
@@ -522,6 +669,12 @@ impl MediaResolver {
             };
             let _ = self.db.mark_cached(&track_id, &hit_file);
             let _ = self.db.mark_cached(&raw_track_id, &hit_file);
+            let hit_codec = Self::codec_for_extension(
+                hit_path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or_default(),
+            );
             let file_size_bytes = std::fs::metadata(&hit_path).map(|m| m.len()).unwrap_or(0);
             let now = chrono::Utc::now().timestamp();
             let _ = self.db.upsert_cache_entry(&CacheEntry {
@@ -530,7 +683,7 @@ impl MediaResolver {
                 file_path: hit_path_str.clone(),
                 file_size_bytes,
                 duration_sec: dur,
-                audio_codec: "opus".to_string(),
+                audio_codec: hit_codec.to_string(),
                 hit_count: 1,
                 last_served_at: now,
                 created_at: now,
@@ -568,27 +721,27 @@ impl MediaResolver {
             ));
         }
 
-        // Tier 1: Try native Rust crate (RustyPipe) - isolated in task to catch third-party unwrap panics
+        // Tier 1: oxipipe/VisionOS, isolado em task contra panics de terceiros
         let mut attempt_num = 1;
         let t0 = std::time::Instant::now();
         let self_clone = self.clone();
         let artist_s = artist.to_string();
         let title_s = title.to_string();
-        let target_path_buf = target_path.to_path_buf();
+        let cache_stem_s = cache_stem.clone();
         let rp_handle = tokio::spawn(async move {
             self_clone
-                .resolve_via_rustypipe(&artist_s, &title_s, expected_duration_sec, &target_path_buf)
+                .resolve_via_rustypipe(&artist_s, &title_s, expected_duration_sec, &cache_stem_s)
                 .await
         });
         let rp_res = match rp_handle.await {
             Ok(res) => res,
-            Err(join_err) => Err(format!("RustyPipe task panicked or failed: {}", join_err)),
+            Err(join_err) => Err(format!("oxipipe task panicked or failed: {}", join_err)),
         };
         let rp_duration_ms = t0.elapsed().as_millis() as u64;
 
-        let resolved_duration = match rp_res {
-            Ok(duration) => {
-                let file_size_bytes = std::fs::metadata(&target_path)
+        let resolved = match rp_res {
+            Ok(resolved_file) => {
+                let file_size_bytes = std::fs::metadata(&resolved_file.path)
                     .map(|m| m.len())
                     .unwrap_or(0);
                 let now = chrono::Utc::now().timestamp();
@@ -597,7 +750,7 @@ impl MediaResolver {
                     track_id: track_id.clone(),
                     attempt_number: attempt_num,
                     tier: "tier_1_direct".to_string(),
-                    method: "rustypipe_music_search".to_string(),
+                    method: "oxipipe_visionos".to_string(),
                     command_line: None,
                     success: true,
                     exit_code: Some(0),
@@ -609,7 +762,7 @@ impl MediaResolver {
                     cabin_id: None,
                     created_at: now,
                 });
-                duration
+                resolved_file
             }
             Err(rp_err) => {
                 let now = chrono::Utc::now().timestamp();
@@ -618,11 +771,11 @@ impl MediaResolver {
                     track_id: track_id.clone(),
                     attempt_number: attempt_num,
                     tier: "tier_1_direct".to_string(),
-                    method: "rustypipe_music_search".to_string(),
+                    method: "oxipipe_visionos".to_string(),
                     command_line: None,
                     success: false,
                     exit_code: Some(1),
-                    error_code: Some("RUSTYPIPE_FAILED".to_string()),
+                    error_code: Some("OXIPIPE_FAILED".to_string()),
                     error_output: Some(rp_err.clone()),
                     duration_ms: rp_duration_ms,
                     bytes_received: 0,
@@ -633,27 +786,27 @@ impl MediaResolver {
                 attempt_num += 1;
 
                 warn!(
-                    "MediaResolver: Tier 1 (RustyPipe) failed: {}. Activating Tier 3 (yt-dlp fallback)...",
+                    "MediaResolver: Tier 1 (oxipipe) failed: {}. Activating yt-dlp server fallback...",
                     rp_err
                 );
                 let t1 = std::time::Instant::now();
                 let ytdlp_res = self
-                    .resolve_via_ytdlp(artist, title, expected_duration_sec, &target_path_str)
+                    .resolve_via_ytdlp(artist, title, expected_duration_sec, &cache_stem)
                     .await;
                 let ytdlp_duration_ms = t1.elapsed().as_millis() as u64;
                 let now = chrono::Utc::now().timestamp();
 
                 match ytdlp_res {
-                    Ok(dur) => {
-                        let file_size_bytes = std::fs::metadata(&target_path)
+                    Ok(resolved_file) => {
+                        let file_size_bytes = std::fs::metadata(&resolved_file.path)
                             .map(|m| m.len())
                             .unwrap_or(0);
                         let _ = self.db.record_resolution_attempt(&CacheResolutionAttempt {
                             id: 0,
                             track_id: track_id.clone(),
                             attempt_number: attempt_num,
-                            tier: "tier_3_ytdlp_android".to_string(),
-                            method: "ytdlp_android_client".to_string(),
+                            tier: "tier_3_ytdlp".to_string(),
+                            method: "ytdlp_native_format".to_string(),
                             command_line: Some(format!("{} ytsearch5:...", self.ytdlp_bin)),
                             success: true,
                             exit_code: Some(0),
@@ -665,7 +818,7 @@ impl MediaResolver {
                             cabin_id: None,
                             created_at: now,
                         });
-                        dur
+                        resolved_file
                     }
                     Err(e) => {
                         let err_msg = e.to_string();
@@ -673,8 +826,8 @@ impl MediaResolver {
                             id: 0,
                             track_id: track_id.clone(),
                             attempt_number: attempt_num,
-                            tier: "tier_3_ytdlp_android".to_string(),
-                            method: "ytdlp_android_client".to_string(),
+                            tier: "tier_3_ytdlp".to_string(),
+                            method: "ytdlp_native_format".to_string(),
                             command_line: Some(format!("{} ytsearch5:...", self.ytdlp_bin)),
                             success: false,
                             exit_code: Some(1),
@@ -693,11 +846,12 @@ impl MediaResolver {
         };
 
         // Update SQLite record with cached_path
+        let target_path_str = resolved.path.to_string_lossy().to_string();
         let record = TrackRecord {
             id: track_id.clone(),
             artist: artist.to_string(),
             title: title.to_string(),
-            duration_sec: resolved_duration,
+            duration_sec: resolved.duration_sec,
             cached_path: Some(target_path_str.clone()),
             genres: None,
             last_played_at: None,
@@ -705,7 +859,7 @@ impl MediaResolver {
         self.db.upsert_track(&record)?;
         self.db.mark_cached(&track_id, &target_path_str)?;
 
-        let file_size_bytes = std::fs::metadata(&target_path)
+        let file_size_bytes = std::fs::metadata(&resolved.path)
             .map(|m| m.len())
             .unwrap_or(0);
         let now = chrono::Utc::now().timestamp();
@@ -714,8 +868,8 @@ impl MediaResolver {
             track_id: track_id.clone(),
             file_path: target_path_str.clone(),
             file_size_bytes,
-            duration_sec: resolved_duration,
-            audio_codec: "opus".to_string(),
+            duration_sec: resolved.duration_sec,
+            audio_codec: resolved.codec.to_string(),
             hit_count: 1,
             last_served_at: now,
             created_at: now,
@@ -725,8 +879,8 @@ impl MediaResolver {
             track_id,
             title: title.to_string(),
             artist: artist.to_string(),
-            duration_sec: resolved_duration,
-            stream_url: format!("/cache/{}", safe_filename),
+            duration_sec: resolved.duration_sec,
+            stream_url: format!("/cache/{}", resolved.filename),
             cache_path: target_path_str,
         })
     }
@@ -748,7 +902,7 @@ mod tests {
         );
 
         let dl_args = MediaResolver::build_ytdlp_download_args(
-            "/tmp/out.opus",
+            "/tmp/out.%(ext)s",
             "https://youtube.com/watch?v=123",
         );
         assert!(
@@ -766,11 +920,15 @@ mod tests {
             "Mutant A caught: search args must include --no-playlist"
         );
 
-        // Mutant B: Verify download args must specify opus audio format
-        let d_args = MediaResolver::build_ytdlp_download_args("/tmp/t.opus", "http://yt.com/1");
+        // Mutant B: download nativo, sem -x/--audio-format (nada de ffmpeg)
+        let d_args = MediaResolver::build_ytdlp_download_args("/tmp/t.%(ext)s", "http://yt.com/1");
         assert!(
-            d_args.contains(&"opus".to_string()),
-            "Mutant B caught: download args must specify opus format"
+            d_args.contains(&"ba[ext=webm]/ba[ext=m4a]/ba/bestaudio".to_string()),
+            "Mutant B caught: download args must prefer native webm/m4a"
+        );
+        assert!(
+            !d_args.iter().any(|a| a == "-x" || a == "--audio-format"),
+            "Mutant B caught: download args must not invoke ffmpeg post-processing"
         );
 
         // Mutant C: Verify offline resolver has offline flag set
@@ -895,60 +1053,36 @@ mod tests {
     }
 
     #[test]
-    fn test_ffmpeg_audio_codec_args_fast_remux() {
+    fn test_native_format_extension_and_codec_mapping() {
         assert_eq!(
-            MediaResolver::ffmpeg_audio_codec_args(true),
-            vec!["-c:a", "copy"]
+            MediaResolver::extension_for_format(AudioFormat::Webm),
+            "webm"
         );
-        assert_eq!(
-            MediaResolver::ffmpeg_audio_codec_args(false),
-            vec!["-c:a", "libopus", "-b:a", "128k"]
-        );
+        assert_eq!(MediaResolver::extension_for_format(AudioFormat::M4a), "m4a");
+        assert_eq!(MediaResolver::codec_for_extension("webm"), "opus");
+        assert_eq!(MediaResolver::codec_for_extension("m4a"), "aac");
+        // Cache legado do remux antigo continua legível.
+        assert_eq!(MediaResolver::codec_for_extension("opus"), "opus");
+        assert_eq!(MediaResolver::CACHE_EXTENSIONS, ["webm", "m4a", "opus"]);
     }
 
     #[tokio::test]
-    async fn test_ffmpeg_direct_stream_copy_execution() {
-        let tmp_dir = std::env::temp_dir().join(format!(
-            "lacraia_remux_{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        std::fs::create_dir_all(&tmp_dir).unwrap();
+    async fn test_cache_hit_accepts_webm_m4a_and_legacy_opus() {
+        for ext in ["webm", "m4a", "opus"] {
+            let tmp_dir =
+                std::env::temp_dir().join(format!("lacraia_ext_{}_{}", ext, uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&tmp_dir).unwrap();
+            let filename = format!("chico_buarque_construcao.{}", ext);
+            std::fs::write(tmp_dir.join(&filename), b"FIXTURE_AUDIO_BYTES").unwrap();
 
-        let src_file = tmp_dir.join("src.opus");
-        let dst_file = tmp_dir.join("dst.opus");
-
-        let gen = TokioCommand::new("ffmpeg")
-            .args([
-                "-y",
-                "-f",
-                "lavfi",
-                "-i",
-                "sine=frequency=440:duration=0.2",
-                "-c:a",
-                "libopus",
-                src_file.to_str().unwrap(),
-            ])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await;
-        if let Ok(st) = gen {
-            if st.success() {
-                let codec_args = MediaResolver::ffmpeg_audio_codec_args(true);
-                let mut cmd = TokioCommand::new("ffmpeg");
-                cmd.args(["-y", "-i", src_file.to_str().unwrap()]);
-                cmd.args(&codec_args);
-                cmd.arg(dst_file.to_str().unwrap());
-                let res = cmd.status().await.unwrap();
-                assert!(res.success());
-                assert!(dst_file.exists());
-                assert!(std::fs::metadata(&dst_file).unwrap().len() > 0);
-            }
+            let db = Database::open_in_memory().unwrap();
+            let resolver = MediaResolver::new_offline(tmp_dir.clone(), db);
+            let res = resolver
+                .resolve_and_cache("Chico Buarque", "Construção", 258)
+                .await
+                .unwrap();
+            assert_eq!(res.stream_url, format!("/cache/{}", filename));
+            let _ = std::fs::remove_dir_all(&tmp_dir);
         }
-
-        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }
