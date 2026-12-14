@@ -6,6 +6,11 @@ commits e tickets da Gambi. Não inventar retroativamente.
 
 ## Não lançado
 
+- Bump de versão (ticket #95): `VERSION` sincronizado pelo `cccp
+  gen-version` para `0.2.0-dev.362+20261214.983d409` (com `Cargo.toml` e
+  `tests/e2e/package.json`), destravando a atualização na Pratilera — o
+  versionCode derivado do sufixo `-dev.NNN` estava congelado em 351
+  desde 01/12 e o Droid-ify não oferecia o APK novo.
 - Retomada após pausa desde 03/12/2026 (ticket #85): smoke de diagnóstico,
   remoção do fallback público da chave master (falha fechada), `GET
   /api/config` sem expor a chave, healthcheck do compose corrigido para
