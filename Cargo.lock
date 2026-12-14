@@ -2824,7 +2824,7 @@ dependencies = [
 
 [[package]]
 name = "lacraia-app"
-version = "0.2.0-dev.351+20261201.b53e730"
+version = "0.2.0-dev.362+20261214.983d409"
 dependencies = [
  "axum",
  "dioxus",
@@ -2845,7 +2845,7 @@ dependencies = [
 
 [[package]]
 name = "lacraia-core"
-version = "0.2.0-dev.351+20261201.b53e730"
+version = "0.2.0-dev.362+20261214.983d409"
 dependencies = [
  "async-trait",
  "axum",
@@ -2872,7 +2872,7 @@ dependencies = [
 
 [[package]]
 name = "lacraia-jni"
-version = "0.2.0-dev.351+20261201.b53e730"
+version = "0.2.0-dev.362+20261214.983d409"
 dependencies = [
  "jni",
  "lacraia-core",
@@ -2883,7 +2883,7 @@ dependencies = [
 
 [[package]]
 name = "lacraia-shared"
-version = "0.2.0-dev.351+20261201.b53e730"
+version = "0.2.0-dev.362+20261214.983d409"
 dependencies = [
  "chrono",
  "regex",
