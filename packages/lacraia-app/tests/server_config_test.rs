@@ -80,9 +80,14 @@ fn test_android_main_activity_cockpit_isolation() {
         kt_content.contains("server_endpoint"),
         "MainActivity.kt deve gerenciar a preferência server_endpoint"
     );
+    // Contrato pós-#91/#93: o endpoint padrão é o core embarcado no próprio
+    // aparelho (127.0.0.1, porta do CoreBridge), não mais o alias de emulador
+    // 10.0.2.2 do fluxo remoto pré-JNI — aquela constante era uma val local
+    // morta no onCreate (nunca passada ao diálogo nem usada como fallback).
+    // O modo remoto continua existindo via preferência server_endpoint acima.
     assert!(
-        kt_content.contains("10.0.2.2:2011"),
-        "MainActivity.kt deve sugerir 10.0.2.2:2011 para o emulador Android"
+        kt_content.contains("127.0.0.1") && kt_content.contains("CoreService"),
+        "MainActivity.kt deve subir o core embarcado local (CoreService em 127.0.0.1) como padrão standalone"
     );
     assert!(
         !kt_content.contains("/app"),
