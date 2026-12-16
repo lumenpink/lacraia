@@ -6,6 +6,13 @@ commits e tickets da Gambi. Não inventar retroativamente.
 
 ## Não lançado
 
+- CI externa no GitHub, onda 2 (ticket #99): checks espelhados em
+  `.github/workflows/ci.yml` (só o job `test`, sem segredos), imagens
+  gost-ci referenciadas pelo GHCR nos dois workflows e publish/CD
+  (Banca, APK/Pratilera, site, contêiner) exclusivo da Gambi. Contrato
+  em `docs/ci-e-espelho-github.md`, travado por teste em
+  `packages/lacraia-shared/tests/github_workflow_test.rs`; run verde
+  49843184488 no Actions pós-merge do PR #100.
 - Bump de versão (ticket #95): `VERSION` sincronizado pelo `cccp
   gen-version` para `0.2.0-dev.362+20261214.983d409` (com `Cargo.toml` e
   `tests/e2e/package.json`), destravando a atualização na Pratilera — o
