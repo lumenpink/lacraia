@@ -50,6 +50,11 @@ jobs:
       - name: "Contract Test — Canonical APK Version Check (gost#87)"
         run: bash tests/test-check-apk-version.sh
 
+      - name: "Contract Test — Publish Version & Site Bundle (lacraia#98)"
+        run: |
+          bash tests/test-resolve-publish-version.sh
+          bash tests/test-site-bundle.sh
+
       - name: "CCCP Quality Audit"
         run: |
           if command -v cccp >/dev/null 2>&1; then
@@ -85,20 +90,11 @@ jobs:
         id: meta
         run: |
           RAW_VER=$(cat VERSION 2>/dev/null || grep -m1 '^version =' Cargo.toml | cut -d '"' -f2)
-          COMMIT_HASH=$(git rev-parse --short HEAD)
-          DATE_TAG=$(date -u +%Y%m%d)
-
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            TAG_VER="${GITHUB_REF#refs/tags/v}"
-            echo "is_stable=true" >> $GITHUB_OUTPUT
-            echo "version=${TAG_VER}" >> $GITHUB_OUTPUT
-            echo "channel=stable" >> $GITHUB_OUTPUT
-          else
-            NIGHTLY_VER="${RAW_VER}-dev.${DATE_TAG}.${COMMIT_HASH}"
-            echo "is_stable=false" >> $GITHUB_OUTPUT
-            echo "version=${NIGHTLY_VER}" >> $GITHUB_OUTPUT
-            echo "channel=nightly" >> $GITHUB_OUTPUT
-          fi
+          # Fonte única da resolução (lacraia#98, gost#87):
+          # scripts/resolve-publish-version.sh. O VERSION já
+          # pré-release -dev sai verbatim como versão de publicação —
+          # nada de concatenar outro sufixo -dev sobre ele.
+          bash scripts/resolve-publish-version.sh "$RAW_VER" "$GITHUB_REF" >> $GITHUB_OUTPUT
           echo "date=$(date -u +%Y-%m-%d)" >> $GITHUB_OUTPUT
 
       - name: "Compile La Craia Multiarch CLI Binaries"
@@ -257,6 +253,19 @@ jobs:
             dist/lacraia.apk
             dist/simbiotyka.apk
 
+      # Arquivos do site GERADOS por esta build (lacraia#98): o job
+      # publish os sobrepõe ao site-bundle estático antes de empacotar
+      # o site, pra o pacote publicado carregar os APKs e o
+      # version.json atuais — não os do checkout.
+      - name: "Upload Generated Site Files"
+        uses: https://github.com/actions/upload-artifact@v3
+        with:
+          name: site-generated
+          path: |
+            site/lacraia.apk
+            site/simbiotyka.apk
+            site/version.json
+
   publish:
     name: "Publish All Artifacts to Forgejo Generic Packages"
     runs-on: ubuntu-latest
@@ -273,6 +282,15 @@ jobs:
         continue-on-error: true
         with:
           name: site-bundle
+          path: site
+
+      # Montagem do site da build atual (lacraia#98): os arquivos
+      # gerados pelo deploy-apk (APKs + version.json) sobrepõem o
+      # bundle estático ANTES do upload do site.
+      - name: "Download Generated Site Files"
+        uses: https://github.com/actions/download-artifact@v3
+        with:
+          name: site-generated
           path: site
 
       - name: "Download APK Artifacts"

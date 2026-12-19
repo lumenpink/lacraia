@@ -6,6 +6,17 @@ commits e tickets da Gambi. Não inventar retroativamente.
 
 ## Não lançado
 
+- Publicação unificada (ticket #98): a versão de publicação de todos os
+  artefatos sai de `scripts/resolve-publish-version.sh` (fonte única) —
+  o `VERSION` já pré-release `-dev` é usado verbatim, sem o sufixo
+  `-dev` duplicado que o `deploy-banca` concatenava e que a Pratilera
+  exibia em `in.twolp.lacraia` — e o job `publish` monta o site da build
+  atual sobrepondo os arquivos gerados pelo `deploy-apk` (artifact
+  `site-generated`: `lacraia.apk`, `simbiotyka.apk`, `version.json`) ao
+  bundle estático antes do upload, em vez de publicar o `site/` do
+  checkout sozinho. Suítes de contrato
+  `tests/test-resolve-publish-version.sh` e `tests/test-site-bundle.sh`
+  no job `test`. Spec permanente em `docs/publicacao-site-bundle.md`.
 - Conformidade à versão canônica (ticket #104, regra gost#87): os APKs
   `:app` e `:simbiotyka` carimbam só do `VERSION` da raiz (sem override
   por propriedade Gradle ou variável de ambiente, sem valor padrão
