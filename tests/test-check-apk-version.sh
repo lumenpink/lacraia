@@ -66,7 +66,7 @@ CANONICAL='0.2.0-dev.362+20261214.983d409'
 VERSION_DEV="$TMP_DIR/VERSION-dev"
 printf '%s\n' "$CANONICAL" > "$VERSION_DEV"
 VERSION_STABLE="$TMP_DIR/VERSION-stable"
-printf '0.2.0\n' > "$VERSION_STABLE"
+printf '1.2.3\n' > "$VERSION_STABLE"
 FAKE_APK="$TMP_DIR/lacraia.apk"
 printf 'apk-falso-para-o-duble-de-aapt' > "$FAKE_APK"
 
@@ -79,11 +79,13 @@ else
 fi
 
 # --- 2. Derivação: versão estável usa a fórmula semver ------------------------
+# Fixture 1.2.3 (major >= 1): com 0.2.0 um mutante 10000->1000 na fórmula
+# sobreviveria, porque 0*10000 == 0*1000 (mutação dirigida, fase 7).
 OUT="$("$CHECK" --version-file "$VERSION_STABLE" --version-code 2>"$TMP_DIR/err")"
-if [ "$OUT" = "200" ]; then
-    ok "versionCode de versão estável pela fórmula semver (200)"
+if [ "$OUT" = "10203" ]; then
+    ok "versionCode de versão estável pela fórmula semver (10203)"
 else
-    not_ok "versionCode de versão estável (esperado 200, obtido '$OUT': $(cat "$TMP_DIR/err"))"
+    not_ok "versionCode de versão estável (esperado 10203, obtido '$OUT': $(cat "$TMP_DIR/err"))"
 fi
 
 # --- 3. Fail-fast: VERSION ausente --------------------------------------------
