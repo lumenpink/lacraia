@@ -6,6 +6,17 @@ commits e tickets da Gambi. Não inventar retroativamente.
 
 ## Não lançado
 
+- Conformidade à versão canônica (ticket #104, regra gost#87): os APKs
+  `:app` e `:simbiotyka` carimbam só do `VERSION` da raiz (sem override
+  por propriedade Gradle ou variável de ambiente, sem valor padrão
+  silencioso) e a CI confere os dois APKs contra o `VERSION` do commit
+  no job `deploy-apk` (`scripts/check-apk-version.sh`, fail-fast com
+  `ERR_VERSION_DIVERGENCE`), com suíte de contrato
+  `tests/test-check-apk-version.sh` no job `test`. Spec permanente em
+  `docs/versao-canonica-apk.md`. A terceira entrada da Pratilera
+  (`in.twolp.lacraia`, versão de publicação do pacote) converge quando o
+  ticket #98 corrigir o sufixo `-dev` duplicado dos metadados do
+  `deploy-banca`.
 - CI externa no GitHub, onda 2 (ticket #99): checks espelhados em
   `.github/workflows/ci.yml` (só o job `test`, sem segredos), imagens
   gost-ci referenciadas pelo GHCR nos dois workflows e publish/CD
