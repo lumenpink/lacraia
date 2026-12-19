@@ -55,8 +55,12 @@ export PATH="$TMP_DIR/bin:$PATH"
 
 write_badging() {
     # $1 = arquivo de saída, $2 = versionCode, $3 = versionName, $4 = pacote
+    # Linha idêntica à do aapt real (build-tools atuais), incluindo os
+    # campos-armadilha platformBuildVersionName e compileSdkVersionCodename
+    # — um fixture simplificado deixou passar um erro de extração do nome
+    # do pacote que a CI real pegou no PR #105 (run 3789).
     cat > "$1" <<EOF
-package: name='$4' versionCode='$2' versionName='$3' platformBuildVersionName='14'
+package: name='$4' versionCode='$2' versionName='$3' platformBuildVersionCode='34' platformBuildVersionName='14' compileSdkVersion='34' compileSdkVersionCodename='14'
 sdkVersion:'26'
 targetSdkVersion:'34'
 EOF

@@ -110,9 +110,12 @@ fi
 
 DUMP_OUT="$("$AAPT_CMD" dump badging "$APK" 2>/dev/null || true)"
 PACKAGE_LINE="$(printf '%s\n' "$DUMP_OUT" | grep -m 1 '^package: ' || true)"
-APK_NAME="$(printf '%s' "$PACKAGE_LINE" | sed -n "s/.*name='\([^']*\)'.*/\1/p")"
-APK_CODE="$(printf '%s' "$PACKAGE_LINE" | sed -n "s/.*versionCode='\([^']*\)'.*/\1/p")"
-APK_NAME_VERSION="$(printf '%s' "$PACKAGE_LINE" | sed -n "s/.*versionName='\([^']*\)'.*/\1/p")"
+# Extrações ancoradas por campo: a linha real do aapt traz armadilhas de
+# substring (compileSdkVersionCodename='14' contém "name='"; um sed
+# guloso por "name='" captura o 14 — erro pego pela CI no PR #105).
+APK_NAME="$(printf '%s' "$PACKAGE_LINE" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")"
+APK_CODE="$(printf '%s' "$PACKAGE_LINE" | sed -n "s/.* versionCode='\([^']*\)'.*/\1/p")"
+APK_NAME_VERSION="$(printf '%s' "$PACKAGE_LINE" | sed -n "s/.* versionName='\([^']*\)'.*/\1/p")"
 
 if [ "$APK_NAME" != "$EXPECTED_PACKAGE" ] || [ "$APK_NAME_VERSION" != "$APP_VERSION" ] || [ "$APK_CODE" != "$VERSION_CODE" ]; then
     echo "ERR_VERSION_DIVERGENCE: APK diverge do VERSION do commit: esperado pacote=$EXPECTED_PACKAGE versionName=$APP_VERSION versionCode=$VERSION_CODE; encontrado pacote=$APK_NAME versionName=$APK_NAME_VERSION versionCode=$APK_CODE (ver $SPEC)" >&2
