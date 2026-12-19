@@ -47,6 +47,9 @@ jobs:
       - name: "Audit Sovereign CD Workflow"
         run: bash tests/audit_cd_workflow.sh
 
+      - name: "Contract Test — Canonical APK Version Check (gost#87)"
+        run: bash tests/test-check-apk-version.sh
+
       - name: "CCCP Quality Audit"
         run: |
           if command -v cccp >/dev/null 2>&1; then
@@ -240,6 +243,11 @@ jobs:
             }
           }
           EOF
+
+      - name: "Verify APK Canonical Version (gost#87)"
+        run: |
+          bash scripts/check-apk-version.sh dist/lacraia.apk in.twolp.lacraia.app
+          bash scripts/check-apk-version.sh dist/simbiotyka.apk in.twolp.lacraia.simbiotyka
 
       - name: "Upload Signed APK Artifacts"
         uses: https://github.com/actions/upload-artifact@v3

@@ -4,32 +4,34 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// Versão canônica (gost#87, lacraia#104): o VERSION da raiz é a fonte
+// única — sem override por propriedade Gradle ou variável de ambiente,
+// sem valor padrão silencioso. Spec: docs/versao-canonica-apk.md;
+// conferência executável: scripts/check-apk-version.sh.
 val canonicalVersion: String = run {
     val versionFile = rootProject.file("../../VERSION")
-    if (versionFile.exists()) {
-        val line = versionFile.readText().lines().firstOrNull { it.isNotBlank() }?.trim()
-        if (!line.isNullOrEmpty()) {
-            return@run line
-        }
+    val line = if (versionFile.exists()) {
+        versionFile.readText().lines().firstOrNull { it.isNotBlank() }?.trim()
+    } else {
+        null
     }
-    (project.findProperty("versionName") as? String) ?: System.getenv("VERSION_NAME") ?: "0.2.0"
+    if (line.isNullOrEmpty()) {
+        throw GradleException("ERR_VERSION_FILE_MISSING: VERSION ausente ou vazio em ${versionFile.path} (ver docs/versao-canonica-apk.md)")
+    }
+    line
 }
 
 val canonicalVersionCode: Int = run {
-    val prop = project.findProperty("versionCode")?.toString()?.toIntOrNull()
-    if (prop != null) return@run prop
-    val env = System.getenv("VERSION_CODE")?.toIntOrNull()
-    if (env != null) return@run env
     val devMatch = Regex("""-dev\.(\d+)""").find(canonicalVersion)
     if (devMatch != null) {
         return@run devMatch.groupValues[1].toInt()
     }
-    val semverMatch = Regex("""^(\d+)\.(\d+)\.(\d+)""").find(canonicalVersion)
+    val semverMatch = Regex("""^(\d+)\.(\d+)\.(\d+)$""").find(canonicalVersion)
     if (semverMatch != null) {
         val (major, minor, patch) = semverMatch.destructured
         return@run major.toInt() * 10000 + minor.toInt() * 100 + patch.toInt()
     }
-    1
+    throw GradleException("ERR_VERSION_CODE_UNDEFINED: VERSION '$canonicalVersion' sem contador -dev.<N> nem forma X.Y.Z (ver docs/versao-canonica-apk.md)")
 }
 
 android {
