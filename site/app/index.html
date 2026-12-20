@@ -831,6 +831,12 @@
       color: var(--fucsia-furacao);
     }
 
+    .pill-failed {
+      background: rgba(255, 64, 64, 0.15);
+      border: 1px solid #ff4040;
+      color: #ff4040;
+    }
+
     /* Jukebox Enqueue & Autocomplete */
     .enqueue-box {
       display: flex;
@@ -2554,8 +2560,8 @@
               // Cache status pill
               const cachePill = document.createElement("span");
               const st = (item.state || "pending").toLowerCase();
-              cachePill.className = `pill-cache ${st === 'cached' ? 'pill-cached' : (st === 'playing' ? 'pill-playing' : 'pill-pending')}`;
-              cachePill.textContent = st === 'cached' ? '⚡ CACHED' : (st === 'playing' ? '▶ PLAYING' : '⏳ PENDING');
+              cachePill.className = `pill-cache ${st === 'cached' ? 'pill-cached' : (st === 'playing' ? 'pill-playing' : (st === 'failed' ? 'pill-failed' : 'pill-pending'))}`;
+              cachePill.textContent = st === 'cached' ? '⚡ CACHED' : (st === 'playing' ? '▶ PLAYING' : (st === 'failed' ? '❌ FAILED' : '⏳ PENDING'));
               row.appendChild(cachePill);
 
               // Action buttons for queue row
@@ -2701,10 +2707,18 @@
                 }
                 showToast(`▶ REPRODUZINDO: ${tit.toUpperCase()}`);
               }
+            } else {
+              // Erro de resolução é visível (ticket #102): a mensagem
+              // do core (ex.: a causa original do Tier 1) vai pro toast,
+              // nada de ficar em "sintonizando" para sempre.
+              const errText = await resp.text().catch(() => "");
+              const cleanErr = errText.replace(/^Stream resolution failed:\s*/, "").slice(0, 140);
+              showToast(`❌ FALHA NA RESOLUÇÃO: ${cleanErr || `HTTP ${resp.status}`}`);
             }
 
           } catch (e) {
             console.warn("Resolve track error:", e);
+            showToast(`❌ FALHA NA RESOLUÇÃO: ${(e && e.message) || e}`);
           } finally {
             isResolvingAudio = false;
           }
@@ -3118,11 +3132,19 @@
           }
         }
 
-        // Validação estrita do catálogo MusicBrainz (Issue #70)
-        const isMbValidated = candidate && candidate.id && (
-          candidate.id.startsWith("mb:") ||
-          candidate.id.startsWith("musicbrainz:") ||
-          /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(candidate.id)
+        // Validação estrita do catálogo MusicBrainz (Issue #70).
+        // Desde o ticket #102 a busca do core devolve o campo
+        // explícito `mbid` por resultado: ele é prova tão válida
+        // quanto o id prefixado — sem ele, 100% dos resultados da
+        // própria busca eram recusados por este portão.
+        const MB_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+        const isMbValidated = candidate && (
+          (candidate.id && (
+            candidate.id.startsWith("mb:") ||
+            candidate.id.startsWith("musicbrainz:") ||
+            MB_UUID_RE.test(candidate.id)
+          )) ||
+          (candidate.mbid && MB_UUID_RE.test(candidate.mbid))
         );
         if (!isMbValidated && !candidate.cached) {
           showToast("⛔ APENAS FAIXAS VALIDADAS PELO MUSICBRAINZ PODEM ENTRAR NA FILA!");
@@ -3176,12 +3198,18 @@
             body: JSON.stringify({
               action: actionCmd,
               trackId: candidate.id,
+              mbid: candidate.mbid || undefined,
               requestedBy: reqUser,
               cabinId: state.cabinId || "default"
             })
           }).then(async r => {
             if (r.status === 429) {
               showToast("⚠️ COTA ESGOTADA: Limite de 3 músicas simultâneas!");
+              return;
+            }
+            if (r.status === 400) {
+              const txt = await r.text().catch(() => "");
+              showToast(`⛔ RECUSADO PELO CORE: ${txt.slice(0, 120)}`);
               return;
             }
             if (r.status === 403) {

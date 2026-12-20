@@ -8,6 +8,7 @@ use rustypipe::model::{AudioCodec, AudioFormat, TrackItem};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::Duration;
 use thiserror::Error;
 use tokio::process::Command as TokioCommand;
 use tracing::{info, warn};
@@ -54,6 +55,25 @@ pub struct YtDlpSearchResult {
     pub webpage_url: Option<String>,
 }
 
+/// Modo de resolução do core (ticket #102). O mesmo código roda nos
+/// dois modos; o que muda é o que é permitido quando o Tier 1 falha.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ResolutionMode {
+    /// Daemon em servidor: se o Tier 1 (oxipipe) falhar, vale o
+    /// fallback Tier 3 com o `yt-dlp` do sistema.
+    #[default]
+    Server,
+    /// Core embarcado (standalone Android/desktop): **não há yt-dlp**
+    /// no pacote, então o Tier 3 é proibido e a falha devolvida é a
+    /// do Tier 1, com a mensagem original preservada.
+    Embedded,
+}
+
+/// Teto padrão de uma resolução online (Tier 1 + download, ou
+/// fallback), em segundos. Configurável por
+/// `LACRAIA_RESOLVE_TIMEOUT_SECS`.
+pub const DEFAULT_RESOLVE_TIMEOUT_SECS: u64 = 120;
+
 #[derive(Clone)]
 pub struct MediaResolver {
     cache_dir: PathBuf,
@@ -61,34 +81,105 @@ pub struct MediaResolver {
     ytdlp_bin: String,
     rp: RustyPipe,
     offline: bool,
+    mode: ResolutionMode,
+    storage_dir: PathBuf,
+    resolve_timeout: Duration,
 }
 
 impl MediaResolver {
-    pub fn new(cache_dir: PathBuf, db: Database) -> Self {
+    fn build(
+        cache_dir: PathBuf,
+        db: Database,
+        mode: ResolutionMode,
+        storage_dir: PathBuf,
+        offline: bool,
+    ) -> Self {
         let ytdlp_bin = std::env::var("YTDLP_BIN").unwrap_or_else(|_| "yt-dlp".to_string());
-        let rp = RustyPipe::new();
-        let offline = std::env::var("LACRAIA_OFFLINE")
-            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-            .unwrap_or(false);
+        let rp = Self::build_rustypipe(&storage_dir);
+        let resolve_timeout =
+            Self::resolve_timeout_from_env(std::env::var("LACRAIA_RESOLVE_TIMEOUT_SECS").ok());
         Self {
             cache_dir,
             db,
             ytdlp_bin,
             rp,
             offline,
+            mode,
+            storage_dir,
+            resolve_timeout,
         }
     }
 
-    pub fn new_offline(cache_dir: PathBuf, db: Database) -> Self {
-        let ytdlp_bin = std::env::var("YTDLP_BIN").unwrap_or_else(|_| "yt-dlp".to_string());
-        let rp = RustyPipe::new();
-        Self {
-            cache_dir,
+    fn env_offline() -> bool {
+        std::env::var("LACRAIA_OFFLINE")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false)
+    }
+
+    /// Teto de resolução a partir de `LACRAIA_RESOLVE_TIMEOUT_SECS`:
+    /// só vale inteiro positivo; ausente, inválido ou zero cai no
+    /// padrão — teto zero desligaria a proteção sem querer.
+    fn resolve_timeout_from_env(raw: Option<String>) -> Duration {
+        raw.and_then(|v| v.parse::<u64>().ok())
+            .filter(|v| *v > 0)
+            .map(Duration::from_secs)
+            .unwrap_or(Duration::from_secs(DEFAULT_RESOLVE_TIMEOUT_SECS))
+    }
+
+    /// Constrói o cliente oxipipe com `storage_dir` explícito: o
+    /// `rustypipe_cache.json` mora no diretório de dados de quem
+    /// hospeda (no Android, o `filesDir`), nunca no CWD do processo.
+    fn build_rustypipe(storage_dir: &Path) -> RustyPipe {
+        let _ = std::fs::create_dir_all(storage_dir);
+        RustyPipe::builder()
+            .storage_dir(storage_dir.to_path_buf())
+            .build()
+            .or_else(|_| RustyPipe::builder().no_storage().build())
+            .unwrap_or_else(|_| RustyPipe::new())
+    }
+
+    pub fn new(cache_dir: PathBuf, db: Database) -> Self {
+        Self::build(
+            cache_dir.clone(),
             db,
-            ytdlp_bin,
-            rp,
-            offline: true,
-        }
+            ResolutionMode::Server,
+            cache_dir,
+            Self::env_offline(),
+        )
+    }
+
+    pub fn new_offline(cache_dir: PathBuf, db: Database) -> Self {
+        Self::build(
+            cache_dir.clone(),
+            db,
+            ResolutionMode::Server,
+            cache_dir,
+            true,
+        )
+    }
+
+    /// Construtor completo: modo de resolução e `storage_dir` do
+    /// oxipipe explícitos. É o caminho do bootstrap (servidor e
+    /// embarcado), para nenhum dos dois depender do CWD.
+    pub fn with_options(
+        cache_dir: PathBuf,
+        db: Database,
+        mode: ResolutionMode,
+        storage_dir: PathBuf,
+    ) -> Self {
+        Self::build(cache_dir, db, mode, storage_dir, Self::env_offline())
+    }
+
+    pub fn mode(&self) -> ResolutionMode {
+        self.mode
+    }
+
+    pub fn storage_dir(&self) -> &Path {
+        &self.storage_dir
+    }
+
+    pub fn resolve_timeout(&self) -> Duration {
+        self.resolve_timeout
     }
 
     pub fn build_ytdlp_search_args(search_query: &str) -> Vec<String> {
@@ -137,10 +228,33 @@ impl MediaResolver {
     /// Extensões aceitas na leitura do cache, em ordem de preferência.
     pub const CACHE_EXTENSIONS: [&'static str; 3] = ["webm", "m4a", "opus"];
 
+    /// Baixa o stream direto para `target_path` sob um teto de tempo:
+    /// servidor que aceita a conexão e nunca responde aborta com erro
+    /// explícito de timeout, em vez de pendurar a fila (ticket #102).
+    async fn download_stream_direct(
+        url: &str,
+        expected_size: u64,
+        target_path: &Path,
+        timeout: Duration,
+    ) -> Result<u64, String> {
+        match tokio::time::timeout(
+            timeout,
+            Self::download_stream_direct_inner(url, expected_size, target_path),
+        )
+        .await
+        {
+            Ok(res) => res,
+            Err(_) => Err(format!(
+                "Stream download timed out after {:.1}s (resolve time budget exceeded)",
+                timeout.as_secs_f64()
+            )),
+        }
+    }
+
     /// Baixa o stream direto para `target_path` em janelas Range de 1 MiB
     /// (o CDN paceia downloads grandes sem range), escrevendo em `.part`
     /// e renomeando só com o tamanho conferido. Sem subprocesso.
-    async fn download_stream_direct(
+    async fn download_stream_direct_inner(
         url: &str,
         expected_size: u64,
         target_path: &Path,
@@ -363,9 +477,13 @@ impl MediaResolver {
             target_path.display()
         );
 
-        let downloaded =
-            Self::download_stream_direct(&audio_stream.url, audio_stream.size, &target_path)
-                .await?;
+        let downloaded = Self::download_stream_direct(
+            &audio_stream.url,
+            audio_stream.size,
+            &target_path,
+            self.resolve_timeout,
+        )
+        .await?;
         info!(
             "oxipipe: saved {} bytes to {} without remux",
             downloaded,
@@ -518,6 +636,101 @@ impl MediaResolver {
             path,
             codec: Self::codec_for_extension(&ext),
         })
+    }
+
+    /// O que acontece quando o Tier 1 falha — a decisão depende do
+    /// modo de resolução (ticket #102):
+    ///
+    /// - `Embedded`: não há `yt-dlp` dentro do pacote, então nenhum
+    ///   processo é tentado e o erro devolvido é o do Tier 1, com a
+    ///   mensagem original preservada.
+    /// - `Server`: cai para o Tier 3 (`yt-dlp` do sistema), sob o
+    ///   mesmo teto de tempo, registrando a tentativa `tier_3_ytdlp`
+    ///   (número 2; a do Tier 1 é a 1).
+    async fn fallback_after_tier1_failure(
+        &self,
+        artist: &str,
+        title: &str,
+        expected_duration_sec: u64,
+        cache_stem: &str,
+        tier1_error: String,
+    ) -> Result<ResolvedFile, ResolverError> {
+        match self.mode {
+            ResolutionMode::Embedded => Err(ResolverError::ExtractionFailed(tier1_error)),
+            ResolutionMode::Server => {
+                warn!(
+                    "MediaResolver: Tier 1 (oxipipe) failed: {}. Activating yt-dlp server fallback...",
+                    tier1_error
+                );
+                let track_id = format!(
+                    "{}:{}",
+                    strip_accents(artist).to_lowercase().trim(),
+                    strip_accents(title).to_lowercase().trim()
+                );
+                let t1 = std::time::Instant::now();
+                let ytdlp_res = match tokio::time::timeout(
+                    self.resolve_timeout,
+                    self.resolve_via_ytdlp(artist, title, expected_duration_sec, cache_stem),
+                )
+                .await
+                {
+                    Ok(res) => res,
+                    Err(_) => Err(ResolverError::ExtractionFailed(format!(
+                        "yt-dlp fallback timed out after {}s",
+                        self.resolve_timeout.as_secs()
+                    ))),
+                };
+                let ytdlp_duration_ms = t1.elapsed().as_millis() as u64;
+                let now = chrono::Utc::now().timestamp();
+
+                match ytdlp_res {
+                    Ok(resolved_file) => {
+                        let file_size_bytes = std::fs::metadata(&resolved_file.path)
+                            .map(|m| m.len())
+                            .unwrap_or(0);
+                        let _ = self.db.record_resolution_attempt(&CacheResolutionAttempt {
+                            id: 0,
+                            track_id: track_id.clone(),
+                            attempt_number: 2,
+                            tier: "tier_3_ytdlp".to_string(),
+                            method: "ytdlp_native_format".to_string(),
+                            command_line: Some(format!("{} ytsearch5:...", self.ytdlp_bin)),
+                            success: true,
+                            exit_code: Some(0),
+                            error_code: None,
+                            error_output: None,
+                            duration_ms: ytdlp_duration_ms,
+                            bytes_received: file_size_bytes,
+                            validation_status: "valid".to_string(),
+                            cabin_id: None,
+                            created_at: now,
+                        });
+                        Ok(resolved_file)
+                    }
+                    Err(e) => {
+                        let err_msg = e.to_string();
+                        let _ = self.db.record_resolution_attempt(&CacheResolutionAttempt {
+                            id: 0,
+                            track_id,
+                            attempt_number: 2,
+                            tier: "tier_3_ytdlp".to_string(),
+                            method: "ytdlp_native_format".to_string(),
+                            command_line: Some(format!("{} ytsearch5:...", self.ytdlp_bin)),
+                            success: false,
+                            exit_code: Some(1),
+                            error_code: Some("YTDLP_FAILED".to_string()),
+                            error_output: Some(err_msg),
+                            duration_ms: ytdlp_duration_ms,
+                            bytes_received: 0,
+                            validation_status: "empty_file".to_string(),
+                            cabin_id: None,
+                            created_at: now,
+                        });
+                        Err(e)
+                    }
+                }
+            }
+        }
     }
 
     /// Resolve e cacheia a faixa em `/cache/{stem}.webm` (Opus) ou
@@ -722,7 +935,7 @@ impl MediaResolver {
         }
 
         // Tier 1: oxipipe/VisionOS, isolado em task contra panics de terceiros
-        let mut attempt_num = 1;
+        let attempt_num = 1;
         let t0 = std::time::Instant::now();
         let self_clone = self.clone();
         let artist_s = artist.to_string();
@@ -733,9 +946,13 @@ impl MediaResolver {
                 .resolve_via_rustypipe(&artist_s, &title_s, expected_duration_sec, &cache_stem_s)
                 .await
         });
-        let rp_res = match rp_handle.await {
-            Ok(res) => res,
-            Err(join_err) => Err(format!("oxipipe task panicked or failed: {}", join_err)),
+        let rp_res = match tokio::time::timeout(self.resolve_timeout, rp_handle).await {
+            Ok(Ok(res)) => res,
+            Ok(Err(join_err)) => Err(format!("oxipipe task panicked or failed: {}", join_err)),
+            Err(_) => Err(format!(
+                "Tier 1 (oxipipe) resolution timed out after {}s",
+                self.resolve_timeout.as_secs()
+            )),
         };
         let rp_duration_ms = t0.elapsed().as_millis() as u64;
 
@@ -783,64 +1000,18 @@ impl MediaResolver {
                     cabin_id: None,
                     created_at: now,
                 });
-                attempt_num += 1;
-
-                warn!(
-                    "MediaResolver: Tier 1 (oxipipe) failed: {}. Activating yt-dlp server fallback...",
-                    rp_err
-                );
-                let t1 = std::time::Instant::now();
-                let ytdlp_res = self
-                    .resolve_via_ytdlp(artist, title, expected_duration_sec, &cache_stem)
-                    .await;
-                let ytdlp_duration_ms = t1.elapsed().as_millis() as u64;
-                let now = chrono::Utc::now().timestamp();
-
-                match ytdlp_res {
-                    Ok(resolved_file) => {
-                        let file_size_bytes = std::fs::metadata(&resolved_file.path)
-                            .map(|m| m.len())
-                            .unwrap_or(0);
-                        let _ = self.db.record_resolution_attempt(&CacheResolutionAttempt {
-                            id: 0,
-                            track_id: track_id.clone(),
-                            attempt_number: attempt_num,
-                            tier: "tier_3_ytdlp".to_string(),
-                            method: "ytdlp_native_format".to_string(),
-                            command_line: Some(format!("{} ytsearch5:...", self.ytdlp_bin)),
-                            success: true,
-                            exit_code: Some(0),
-                            error_code: None,
-                            error_output: None,
-                            duration_ms: ytdlp_duration_ms,
-                            bytes_received: file_size_bytes,
-                            validation_status: "valid".to_string(),
-                            cabin_id: None,
-                            created_at: now,
-                        });
-                        resolved_file
-                    }
-                    Err(e) => {
-                        let err_msg = e.to_string();
-                        let _ = self.db.record_resolution_attempt(&CacheResolutionAttempt {
-                            id: 0,
-                            track_id: track_id.clone(),
-                            attempt_number: attempt_num,
-                            tier: "tier_3_ytdlp".to_string(),
-                            method: "ytdlp_native_format".to_string(),
-                            command_line: Some(format!("{} ytsearch5:...", self.ytdlp_bin)),
-                            success: false,
-                            exit_code: Some(1),
-                            error_code: Some("YTDLP_FAILED".to_string()),
-                            error_output: Some(err_msg),
-                            duration_ms: ytdlp_duration_ms,
-                            bytes_received: 0,
-                            validation_status: "empty_file".to_string(),
-                            cabin_id: None,
-                            created_at: now,
-                        });
-                        return Err(e);
-                    }
+                match self
+                    .fallback_after_tier1_failure(
+                        artist,
+                        title,
+                        expected_duration_sec,
+                        &cache_stem,
+                        rp_err,
+                    )
+                    .await
+                {
+                    Ok(resolved_file) => resolved_file,
+                    Err(e) => return Err(e),
                 }
             }
         };
@@ -1064,6 +1235,204 @@ mod tests {
         // Cache legado do remux antigo continua legível.
         assert_eq!(MediaResolver::codec_for_extension("opus"), "opus");
         assert_eq!(MediaResolver::CACHE_EXTENSIONS, ["webm", "m4a", "opus"]);
+    }
+
+    /// Escreve um `yt-dlp` falso que só registra a invocação num arquivo
+    /// marcador. Serve para provar quem tentou (ou não) o Tier 3.
+    #[cfg(unix)]
+    fn write_fake_ytdlp(dir: &Path, marker: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let script = dir.join("fake-yt-dlp");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho invoked >> \"{}\"\nexit 0\n",
+                marker.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        script
+    }
+
+    /// Aceite #102.2 (modo embarcado): com o Tier 1 falhando, o erro
+    /// devolvido é o do Tier 1, com a mensagem original — e nenhum
+    /// processo `yt-dlp` é tentado, porque ele não existe no APK.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_embedded_fallback_preserves_tier1_error_and_never_calls_ytdlp() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("ytdlp-invocado.txt");
+        let fake = write_fake_ytdlp(dir.path(), &marker);
+
+        let db = Database::open_in_memory().unwrap();
+        let mut resolver = MediaResolver::with_options(
+            dir.path().join("cache"),
+            db,
+            ResolutionMode::Embedded,
+            dir.path().join("storage"),
+        );
+        resolver.ytdlp_bin = fake.to_string_lossy().to_string();
+
+        let tier1_error = "oxipipe music search failed: simulated tier1 boom".to_string();
+        let err = resolver
+            .fallback_after_tier1_failure(
+                "Tim Maia",
+                "Azul da Cor do Mar",
+                210,
+                "tim_maia_azul_da_cor_do_mar",
+                tier1_error.clone(),
+            )
+            .await
+            .expect_err("modo embarcado deve propagar o erro do Tier 1");
+        assert!(
+            err.to_string().contains(&tier1_error),
+            "o erro devolvido deve preservar a mensagem do Tier 1, obtido: {}",
+            err
+        );
+        assert!(
+            !marker.exists(),
+            "yt-dlp jamais pode ser invocado no modo embarcado"
+        );
+    }
+
+    /// Aceite #102.2 (modo servidor): o fallback yt-dlp continua
+    /// existindo no servidor — a tentativa acontece (marcador criado) e
+    /// o erro é o do yt-dlp, não o do Tier 1.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_server_fallback_attempts_ytdlp() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("ytdlp-invocado.txt");
+        let fake = write_fake_ytdlp(dir.path(), &marker);
+
+        let db = Database::open_in_memory().unwrap();
+        let mut resolver = MediaResolver::with_options(
+            dir.path().join("cache"),
+            db,
+            ResolutionMode::Server,
+            dir.path().join("storage"),
+        );
+        resolver.ytdlp_bin = fake.to_string_lossy().to_string();
+
+        let err = resolver
+            .fallback_after_tier1_failure(
+                "Tim Maia",
+                "Azul da Cor do Mar",
+                210,
+                "tim_maia_azul_da_cor_do_mar",
+                "tier1 boom que nao deve vazar no modo servidor".to_string(),
+            )
+            .await
+            .expect_err("yt-dlp falso sem saída deve falhar a resolução");
+        assert!(
+            marker.exists(),
+            "no modo servidor o yt-dlp deve ser tentado como fallback"
+        );
+        assert!(
+            !err.to_string().contains("tier1 boom"),
+            "no modo servidor o erro final é o do fallback, obtido: {}",
+            err
+        );
+    }
+
+    /// Aceite #102.5 (resolver): um servidor de stream que aceita a
+    /// conexão e nunca responde não pode pendurar o download — o teto
+    /// de tempo aborta com erro explícito de timeout.
+    #[tokio::test]
+    async fn test_download_stream_direct_aborts_on_timeout() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            if let Ok((_socket, _)) = listener.accept().await {
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("pendurado.webm");
+        let start = std::time::Instant::now();
+        let res = MediaResolver::download_stream_direct(
+            &format!("http://{}/stream", addr),
+            1024,
+            &target,
+            std::time::Duration::from_millis(300),
+        )
+        .await;
+        let elapsed = start.elapsed();
+        server.abort();
+
+        let err = res.expect_err("download pendurado deve abortar no teto de tempo");
+        assert!(
+            err.contains("timed out"),
+            "o erro deve nomear o timeout, obtido: {}",
+            err
+        );
+        assert!(
+            elapsed < std::time::Duration::from_secs(5),
+            "o download deve abortar perto do teto, levou {:?}",
+            elapsed
+        );
+    }
+
+    /// Fase 7 (mutação): o teto de tempo só aceita inteiro positivo;
+    /// zero, lixo e ausência caem no padrão de 120 s.
+    #[test]
+    fn test_resolve_timeout_from_env_only_accepts_positive() {
+        let default = Duration::from_secs(DEFAULT_RESOLVE_TIMEOUT_SECS);
+        assert_eq!(MediaResolver::resolve_timeout_from_env(None), default);
+        assert_eq!(
+            MediaResolver::resolve_timeout_from_env(Some("0".to_string())),
+            default
+        );
+        assert_eq!(
+            MediaResolver::resolve_timeout_from_env(Some("abc".to_string())),
+            default
+        );
+        assert_eq!(
+            MediaResolver::resolve_timeout_from_env(Some("-5".to_string())),
+            default
+        );
+        assert_eq!(
+            MediaResolver::resolve_timeout_from_env(Some("30".to_string())),
+            Duration::from_secs(30)
+        );
+    }
+
+    /// Fase 7 (mutação): `LACRAIA_OFFLINE` só liga com `1` ou `true`
+    /// (sem caixa); qualquer outra coisa é desligado.
+    #[test]
+    fn test_env_offline_values() {
+        std::env::remove_var("LACRAIA_OFFLINE");
+        assert!(!MediaResolver::env_offline());
+        std::env::set_var("LACRAIA_OFFLINE", "1");
+        assert!(MediaResolver::env_offline());
+        std::env::set_var("LACRAIA_OFFLINE", "TRUE");
+        assert!(MediaResolver::env_offline());
+        std::env::set_var("LACRAIA_OFFLINE", "0");
+        assert!(!MediaResolver::env_offline());
+        std::env::set_var("LACRAIA_OFFLINE", "sim");
+        assert!(!MediaResolver::env_offline());
+        std::env::remove_var("LACRAIA_OFFLINE");
+    }
+
+    /// Aceite #102.4 (lado que compila): o resolver construído para o
+    /// modo embarcado guarda o `storage_dir` configurado (dentro do
+    /// filesDir de quem hospeda) e o modo — nada de CWD implícito.
+    #[test]
+    fn test_resolver_with_options_keeps_mode_and_storage_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = dir.path().join("files").join("oxipipe");
+        let db = Database::open_in_memory().unwrap();
+        let resolver = MediaResolver::with_options(
+            dir.path().join("cache"),
+            db,
+            ResolutionMode::Embedded,
+            storage.clone(),
+        );
+        assert_eq!(resolver.mode(), ResolutionMode::Embedded);
+        assert_eq!(resolver.storage_dir(), storage.as_path());
+        assert!(resolver.resolve_timeout().as_secs() > 0);
     }
 
     #[tokio::test]

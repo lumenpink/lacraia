@@ -7,7 +7,7 @@
 
 use crate::{
     build_app, AppState, CompositeSimilarityEngine, Database, MediaResolver, PlaybackHub,
-    QueueDaemon,
+    QueueDaemon, ResolutionMode,
 };
 use lacraia_shared::WsMessage;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -34,6 +34,9 @@ pub struct CoreConfig {
     pub cache_dir: PathBuf,
     pub site_dir: Option<PathBuf>,
     pub lastfm_key: Option<String>,
+    /// Modo de resolução (ticket #102): servidor admite o fallback
+    /// `yt-dlp`; embarcado o proíbe e preserva o erro do Tier 1.
+    pub resolution_mode: ResolutionMode,
     /// Chave master fornecida por quem sobe o core (standalone: gerada e
     /// guardada pelo app). Quando presente, é a fonte da verdade e é
     /// persistida no banco. Quando ausente, vale o comportamento do
@@ -74,6 +77,7 @@ impl CoreConfig {
             cache_dir,
             site_dir,
             lastfm_key: std::env::var("LASTFM_API_KEY").ok(),
+            resolution_mode: ResolutionMode::Server,
             master_key: None,
         }
     }
@@ -89,9 +93,21 @@ impl CoreConfig {
             cache_dir: data_dir.join("cache"),
             site_dir: None,
             lastfm_key: None,
+            resolution_mode: ResolutionMode::Embedded,
             master_key: None,
         }
     }
+}
+
+/// Diretório de storage do oxipipe: o pai do banco quando ele existe
+/// (é o diretório de dados de quem hospeda); sem pai utilizável
+/// (banco relativo ao CWD), cai para o diretório de cache.
+fn storage_dir_for(db_path: &std::path::Path, cache_dir: &std::path::Path) -> PathBuf {
+    db_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| cache_dir.to_path_buf())
 }
 
 /// Handle de um core em execução. `stop()` encerra o servidor HTTP com
@@ -159,7 +175,15 @@ pub async fn start_core(config: CoreConfig) -> CoreResult<CoreHandle> {
         config.lastfm_key.clone(),
         db.clone(),
     ));
-    let resolver = Arc::new(MediaResolver::new(config.cache_dir.clone(), db.clone()));
+    // O storage do oxipipe mora no diretório de dados de quem hospeda
+    // (pai do banco; no Android, o filesDir) — nunca no CWD.
+    let storage_dir = storage_dir_for(&config.db_path, &config.cache_dir);
+    let resolver = Arc::new(MediaResolver::with_options(
+        config.cache_dir.clone(),
+        db.clone(),
+        config.resolution_mode,
+        storage_dir,
+    ));
 
     let (tx, _rx) = broadcast::channel::<WsMessage>(100);
     let hub = Arc::new(PlaybackHub::new(db.clone(), tx));
@@ -228,4 +252,24 @@ async fn bind_listener(config: &CoreConfig) -> CoreResult<(TcpListener, u16)> {
     let listener = TcpListener::bind(SocketAddr::new(config.host, 0)).await?;
     let port = listener.local_addr()?.port();
     Ok((listener, port))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// O pai do banco manda no storage; pai vazio (banco relativo)
+    /// cai para o cache — nunca o CWD implícito do oxipipe.
+    #[test]
+    fn storage_dir_for_prefers_db_parent() {
+        let cache = PathBuf::from("/dados/cache");
+        assert_eq!(
+            storage_dir_for(std::path::Path::new("/dados/lacraia.sqlite"), &cache),
+            PathBuf::from("/dados")
+        );
+        assert_eq!(
+            storage_dir_for(std::path::Path::new("lacraia.sqlite"), &cache),
+            cache
+        );
+    }
 }

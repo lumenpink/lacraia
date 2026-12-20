@@ -15,6 +15,7 @@ lacraia-core = { path = "../lacraia-core" }
 tokio = { workspace = true }
 jni = "0.21"
 tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
 
 # rquickjs-sys (dependência do oxipipe) não distribui bindings prontos
 # para Android — o cross-compile falha sem isto. No alvo Android,

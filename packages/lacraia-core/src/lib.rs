@@ -31,7 +31,7 @@ pub use db::{
     CabinPlaybackState, Database, DbError, QueueEntry, QueueState, SystemSettings, TrackRecord,
 };
 pub use queue_daemon::QueueDaemon;
-pub use resolver::{MediaResolver, ResolverError, TrackResolution};
+pub use resolver::{MediaResolver, ResolutionMode, ResolverError, TrackResolution};
 pub use similarity::{CompositeSimilarityEngine, SimilarityEngine};
 pub use ws::PlaybackHub;
 
@@ -56,6 +56,12 @@ pub struct TrackSearchResult {
     pub id: String,
     pub artist: String,
     pub title: String,
+    /// Identificador da gravação no MusicBrainz, quando o provedor
+    /// online o forneceu (ticket #102). É o campo explícito que o
+    /// gate da fila consome: sem ele (e sem cache), o resultado não
+    /// é enfileirável.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mbid: Option<String>,
     #[serde(rename = "durationSec")]
     pub duration_sec: u64,
     pub cached: bool,
@@ -273,6 +279,11 @@ pub struct EnqueueRequest {
     pub action: Option<String>,
     #[serde(alias = "trackId")]
     pub track_id: String,
+    /// Prova explícita do MusicBrainz que acompanha um resultado de
+    /// busca (ticket #102): o `mbid` que `GET /api/search` devolveu
+    /// para esta faixa. Passa pela mesma validação canônica dos ids.
+    #[serde(default)]
+    pub mbid: Option<String>,
     #[serde(alias = "requestedBy")]
     pub requested_by: Option<String>,
     #[serde(alias = "cabinId")]
@@ -718,6 +729,69 @@ pub async fn handle_cabin_info(
     }
 }
 
+/// Junta resultados locais (banco) e candidatos online na resposta
+/// da busca, propagando o `mbid` do provedor (ticket #102):
+///
+/// - candidato online novo entra com o seu `mbid`;
+/// - faixa local que o provedor também retornou (mesmo id) é
+///   anotada com o `mbid` dele, sem duplicar;
+/// - nada é inventado: sem resultado local nem online, a lista é
+///   vazia — a faixa sintética `Tripulação: <termo>` não existe mais.
+fn merge_search_results(
+    local: Vec<TrackRecord>,
+    online: Vec<similarity::SimilarityCandidate>,
+    limit: usize,
+) -> Vec<TrackSearchResult> {
+    let mbid_by_id: std::collections::HashMap<&str, &str> = online
+        .iter()
+        .filter_map(|c| c.mbid.as_deref().map(|m| (c.id.as_str(), m)))
+        .collect();
+
+    let mut results: Vec<TrackSearchResult> = Vec::new();
+    for t in local {
+        let stream_url = t.cached_path.as_deref().map(|p| {
+            let filename = std::path::Path::new(p)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(p);
+            format!("/cache/{}", filename)
+        });
+        let mbid = mbid_by_id.get(t.id.as_str()).map(|m| m.to_string());
+        results.push(TrackSearchResult {
+            id: t.id,
+            artist: t.artist,
+            title: t.title,
+            mbid,
+            duration_sec: t.duration_sec,
+            cached: t.cached_path.is_some(),
+            stream_url,
+            genres: t.genres,
+        });
+    }
+
+    for c in online {
+        if results.len() >= limit {
+            break;
+        }
+        if results.iter().any(|r| r.id == c.id) {
+            continue;
+        }
+        results.push(TrackSearchResult {
+            id: c.id,
+            artist: c.artist,
+            title: c.title,
+            mbid: c.mbid,
+            duration_sec: c.duration_sec.unwrap_or(210),
+            cached: false,
+            stream_url: None,
+            genres: Some("jukebox".to_string()),
+        });
+    }
+
+    results.truncate(limit);
+    results
+}
+
 pub async fn handle_search(
     State(state): State<AppState>,
     Query(params): Query<SearchQuery>,
@@ -730,71 +804,17 @@ pub async fn handle_search(
         return Ok(Json(vec![]));
     }
 
-    let mut tracks = state.db.search_tracks(trimmed, limit).unwrap_or_default();
+    let local = state.db.search_tracks(trimmed, limit).unwrap_or_default();
 
-    if tracks.len() < limit && trimmed.len() >= 2 {
-        let needed = limit.saturating_sub(tracks.len());
-        if let Ok(online_candidates) = state.similarity.search_tracks(trimmed, needed).await {
-            for c in online_candidates {
-                if !tracks.iter().any(|t| t.id == c.id) {
-                    tracks.push(crate::db::TrackRecord {
-                        id: c.id,
-                        artist: c.artist,
-                        title: c.title,
-                        duration_sec: c.duration_sec.unwrap_or(210),
-                        cached_path: None,
-                        genres: Some("jukebox".to_string()),
-                        last_played_at: None,
-                    });
-                }
-            }
+    let mut online = Vec::new();
+    if local.len() < limit && trimmed.len() >= 2 {
+        let needed = limit.saturating_sub(local.len());
+        if let Ok(candidates) = state.similarity.search_tracks(trimmed, needed).await {
+            online = candidates;
         }
     }
 
-    if tracks.is_empty() && trimmed.len() >= 3 {
-        let (artist, title) = if let Some((a, b)) = trimmed.split_once(" - ") {
-            (a.trim().to_string(), b.trim().to_string())
-        } else if let Some((a, b)) = trimmed.split_once('-') {
-            (a.trim().to_string(), b.trim().to_string())
-        } else {
-            ("Tripulação".to_string(), trimmed.to_string())
-        };
-
-        let dummy_id = format!("{}:{}", artist.to_lowercase(), title.to_lowercase());
-        tracks.push(crate::db::TrackRecord {
-            id: dummy_id,
-            artist,
-            title,
-            duration_sec: 210,
-            cached_path: None,
-            genres: Some("online-search".to_string()),
-            last_played_at: None,
-        });
-    }
-
-    let results: Vec<TrackSearchResult> = tracks
-        .into_iter()
-        .map(|t| {
-            let stream_url = t.cached_path.as_deref().map(|p| {
-                let filename = std::path::Path::new(p)
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or(p);
-                format!("/cache/{}", filename)
-            });
-            TrackSearchResult {
-                id: t.id,
-                artist: t.artist,
-                title: t.title,
-                duration_sec: t.duration_sec,
-                cached: t.cached_path.is_some(),
-                stream_url,
-                genres: t.genres,
-            }
-        })
-        .collect();
-
-    Ok(Json(results))
+    Ok(Json(merge_search_results(local, online, limit)))
 }
 
 pub async fn handle_radio(
@@ -933,8 +953,14 @@ pub async fn handle_queue_append(
         }
     }
 
-    // Restrição obrigatória do MusicBrainz (Issue #70)
+    // Restrição obrigatória do MusicBrainz (Issue #70), com a prova
+    // explícita do ticket #102: o campo `mbid` que a busca devolveu.
     let is_mb = is_musicbrainz_validated(&payload.track_id);
+    let has_mbid_proof = payload
+        .mbid
+        .as_deref()
+        .map(is_musicbrainz_validated)
+        .unwrap_or(false);
     let is_registered = if !is_mb {
         state
             .db
@@ -947,7 +973,7 @@ pub async fn handle_queue_append(
         true
     };
 
-    if !is_mb && !is_registered {
+    if !is_mb && !is_registered && !has_mbid_proof {
         return Err((
             StatusCode::BAD_REQUEST,
             "MUSICBRAINZ_REQUIRED: Apenas faixas validadas pelo MusicBrainz podem ser adicionadas à fila".into(),
@@ -1560,4 +1586,111 @@ pub fn build_app(state: AppState, site_dir: Option<PathBuf>) -> Router {
         .layer(TraceLayer::new_for_http())
         .with_state(state)
         .merge(relay_app)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::similarity::SimilarityCandidate;
+
+    fn local_track(id: &str, artist: &str, title: &str) -> TrackRecord {
+        TrackRecord {
+            id: id.to_string(),
+            artist: artist.to_string(),
+            title: title.to_string(),
+            duration_sec: 210,
+            cached_path: None,
+            genres: None,
+            last_played_at: None,
+        }
+    }
+
+    fn mb_candidate(id: &str, artist: &str, title: &str, mbid: &str) -> SimilarityCandidate {
+        SimilarityCandidate {
+            id: id.to_string(),
+            artist: artist.to_string(),
+            title: title.to_string(),
+            match_score: 0.95,
+            mbid: Some(mbid.to_string()),
+            provider: "metabrainz".to_string(),
+            duration_sec: Some(210),
+        }
+    }
+
+    /// Aceite #102.1: o candidato online do MusicBrainz entra no
+    /// resultado com o `mbid` propagado — é esse campo que o gate do
+    /// cockpit e do `POST /api/queue` consomem.
+    #[test]
+    fn merge_search_results_propagates_mbid_from_online_candidate() {
+        let uuid = "5b719463-e578-43bb-a320-c75c8d002f23";
+        let results = merge_search_results(
+            vec![],
+            vec![mb_candidate(
+                "tim maia:azul da cor do mar",
+                "Tim Maia",
+                "Azul da Cor do Mar",
+                uuid,
+            )],
+            10,
+        );
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].id, "tim maia:azul da cor do mar");
+        assert_eq!(results[0].mbid.as_deref(), Some(uuid));
+    }
+
+    /// A faixa local que o provedor online também retornou ganha o
+    /// `mbid` por anotação (mesmo id), sem duplicar o resultado —
+    /// é o caminho da seed "Vai Lacraia" no standalone.
+    #[test]
+    fn merge_search_results_annotates_local_track_with_same_id() {
+        let uuid = "11111111-2222-3333-4444-555555555555";
+        let results = merge_search_results(
+            vec![local_track(
+                "mc serginho:vai lacraia",
+                "MC Serginho",
+                "Vai Lacraia",
+            )],
+            vec![mb_candidate(
+                "mc serginho:vai lacraia",
+                "MC Serginho",
+                "Vai Lacraia",
+                uuid,
+            )],
+            10,
+        );
+        assert_eq!(results.len(), 1, "candidato repetido não duplica");
+        assert_eq!(results[0].mbid.as_deref(), Some(uuid));
+    }
+
+    /// Aceite #102.3: sem resultado local nem online, o merge devolve
+    /// vazio — a faixa sintética da Tripulação não nasce aqui.
+    #[test]
+    fn merge_search_results_never_invents_synthetic_track() {
+        let results = merge_search_results(vec![], vec![], 10);
+        assert!(results.is_empty());
+    }
+
+    /// O limite da busca é respeitado somando local + online.
+    #[test]
+    fn merge_search_results_respects_limit() {
+        let results = merge_search_results(
+            vec![local_track("a:um", "A", "Um")],
+            vec![
+                mb_candidate(
+                    "b:dois",
+                    "B",
+                    "Dois",
+                    "11111111-2222-3333-4444-555555555555",
+                ),
+                mb_candidate(
+                    "c:tres",
+                    "C",
+                    "Três",
+                    "66666666-7777-8888-9999-000000000000",
+                ),
+            ],
+            2,
+        );
+        assert_eq!(results.len(), 2);
+    }
 }

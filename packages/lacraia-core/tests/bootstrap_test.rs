@@ -1,8 +1,21 @@
 //! Integração do bootstrap compartilhado (ticket #91): o mesmo caminho
 //! que sobe o servidor sobe o core embarcado/JNI. Sem rede externa.
 
-use lacraia_core::{start_core, CoreConfig, Database};
+use lacraia_core::{start_core, CoreConfig, Database, ResolutionMode};
 use std::time::Duration;
+
+/// Ticket #102: o modo de resolução nasce da config — embarcado
+/// proíbe o yt-dlp, servidor o admite. É esta fiação que faz o
+/// standalone devolver o erro do Tier 1 em vez do erro do fallback.
+#[test]
+fn bootstrap_resolution_mode_comes_from_config_kind() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let embedded = CoreConfig::embedded(dir.path(), 0);
+    assert_eq!(embedded.resolution_mode, ResolutionMode::Embedded);
+
+    let server = CoreConfig::server_from_env();
+    assert_eq!(server.resolution_mode, ResolutionMode::Server);
+}
 
 async fn wait_health(port: u16) -> reqwest::Response {
     let client = reqwest::Client::new();

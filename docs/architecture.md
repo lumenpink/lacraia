@@ -123,6 +123,9 @@ LIMIT ?2;
    Fork of RustyPipe pinned by rev. Streams are verified against fuzzy duration ($\Delta t \le 15\text{s}$) and studio title filters, then downloaded directly in 1 MiB Range windows to the native `.webm`/`.m4a` cache file — no ffmpeg, no remux, same code standalone and server.
 3. **Tier 3 — CLI Fallback (`yt-dlp`, server mode only):**
    If native extraction fails, the resolver falls back to the system `yt-dlp` downloading the native format (`ba[ext=webm]/ba[ext=m4a]/ba/bestaudio`, no `-x`, no ffmpeg).
+   O Tier 3 só existe no **modo servidor** (`ResolutionMode::Server`). No **modo embarcado** (`ResolutionMode::Embedded`, standalone Android/desktop) ele é proibido: o APK não contém `yt-dlp`, e a falha do Tier 1 é devolvida ao chamador com a **mensagem original do Tier 1** preservada — nunca substituída pelo erro de um fallback impossível (ticket #102).
+4. **Teto de tempo (`resolve_timeout`):**
+   Toda a resolução online (Tier 1, download direto do stream e fallback) roda sob um teto de tempo configurável (`LACRAIA_RESOLVE_TIMEOUT_SECS`, padrão 120 s). Estourado o teto, a resolução falha com erro explícito de timeout e o `QueueDaemon` marca a faixa `failed` e avança — nenhuma faixa fica `pending` para sempre.
 4. **Search & Fuzzy Sanitization:**
    * **Operator-Safe Search Queries:** Queries sanitize literal hyphens and dots (`format!("{} {} audio")`) avoiding Google/YouTube search engine negation (`-`) tokens that previously suppressed results.
    * **Title Lexical Matching:** Verifies token overlap (`is_title_matching`) with diacritic stripping (`strip_accents`) to eliminate false-positive candidates with unrelated titles.
@@ -133,6 +136,16 @@ LIMIT ?2;
 
 > 🦂 **[ VENENO NA CARNE ]**  
 > Áudios com discrepância temporal, operadores de exclusão acidentais ou títulos adulterados são descartados sem piedade. O filtro de pureza léxica garante a versão de estúdio original.
+
+### 5.1 Contrato busca → fila (MusicBrainz) e visibilidade de erro (ticket #102)
+
+A regra do ticket #70 continua: só entra na fila faixa validada pelo MusicBrainz. O contrato de como a validação viaja da busca até a fila é:
+
+* `GET /api/search` devolve, por resultado, o campo explícito **`mbid`** quando o provedor online (MusicBrainz ou Last.fm) forneceu o identificador da gravação. Resultado local já cacheado dispensa o `mbid` (o cockpit e o core aceitam faixa com cache).
+* O gate é consumido nos dois lados a partir desse campo: o cockpit aceita o candidato se `id` for `mb:`/`musicbrainz:`/UUID **ou** se `mbid` for um UUID válido **ou** se a faixa estiver cacheada; o `POST /api/queue` aceita `trackId` validado, faixa registrada com id validado, ou o campo **`mbid`** do payload com UUID válido. Sem nenhuma das provas, a recusa é `400 MUSICBRAINZ_REQUIRED` — e o cockpit mostra o motivo, nunca silêncio.
+* A busca **não inventa faixa**: sem resultado local e sem resultado online, `GET /api/search` devolve lista vazia e o cockpit exibe o estado "nenhuma música encontrada". Não existe resultado sintético enfileirável.
+* Erro de resolução é visível: `GET /api/resolve` devolve o erro do tier que falhou e o cockpit o exibe em toast; na fila, faixa que falhou aparece com pill própria `❌ FAILED`, distinta de `⏳ PENDING`.
+* No Android, a ponte JNI inicializa o `tracing` para o **logcat** (tag `lacraia`) e o oxipipe grava seu `rustypipe_cache.json` no `storage_dir` dentro do `filesDir` do app — nunca no diretório de trabalho do processo.
 
 ---
 
