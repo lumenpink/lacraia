@@ -244,6 +244,11 @@ Lacraia features a multi-cabin security layer designed for autonomous spaces sha
 | `LACRAIA_DB_PATH` | Path to the SQLite storage file | `./lacraia.sqlite` |
 | `LACRAIA_MASTER_KEY` | Master administrative secret for universal cockpit access and cabin provisioning | sem padrão: obrigatória no compose; sem ela, chave aleatória gerada e persistida no banco |
 | `LASTFM_API_KEY` | Optional Last.fm API credential for similarity graph lookups | *None (falls back to MetaBrainz)* |
+| `LACRAIA_MUSICBRAINZ_URL` | Base URL of the MusicBrainz recording endpoint (provider edge; tests point it at a local fixture server) | `https://musicbrainz.org/ws/2/recording` |
+| `LACRAIA_RESOLUTION_MODE` | Resolution mode of the server binary: `server` (yt-dlp fallback allowed) or `embedded` (standalone: no yt-dlp, Tier 1 error preserved) | `server` |
+| `LACRAIA_OFFLINE` | `1`/`true` disables network resolution (Tier 1/3) and online similarity; local graph and cache keep working | unset |
+| `LACRAIA_RESOLVE_TIMEOUT_SECS` | Per-resolution time budget (Tier 1 + download, or fallback) | `120` |
+| `YTDLP_BIN` | yt-dlp executable used by the server-mode Tier 3 fallback | `yt-dlp` |
 
 ### Service Startup
 
@@ -266,8 +271,32 @@ To validate real-world cockpit operation and browser-daemon interoperability wit
 
 ### Test Suite Architecture (`tests/e2e/run_tests.js`)
 
+0. **Hermetic Guarantee (ticket #103):** No scenario depends on the external
+   network (MusicBrainz, YouTube, Last.fm). Every external edge is replaced
+   by a fixture under the suite's control:
+   * The daemon under test is the real workspace binary `lacraia`
+     (`target/debug/lacraia`), spawned by the suite itself. A missing or
+     unspawnable binary is a **fail-fast** error naming the exact path and
+     cause — never a generic health-check timeout.
+   * Each run gets a fresh temporary directory (`LACRAIA_E2E_TMP`, or an
+     OS temp dir): SQLite DB and audio cache live there, never in the repo
+     root. Repeated runs leave the checkout clean.
+   * The MusicBrainz edge is a local fixture server
+     (`tests/e2e/fixture_musicbrainz.js`) serving deterministic recording
+     responses for the seeded catalog; the daemon is pointed at it via
+     `LACRAIA_MUSICBRAINZ_URL`. Fixture recordings carry fixed `mbid`s, so
+     the search → queue MusicBrainz gate (ticket #102) is exercised with
+     real proof values.
+   * The resolution edge is the resolver's own local cache (Tier 0): a
+     generated fixture audio file is placed in the run's cache dir under
+     the track's cache stem, so resolve → cache → playback runs end-to-end
+     with zero network. The real Tier 1 transport (oxipipe → YouTube) has
+     no redirectable endpoint and is covered by the Rust suites instead;
+     the e2e proves the pipeline around it.
+   * Chromium comes from Playwright's bundled build by default;
+     `CHROME_PATH` overrides it (CI images with a system Chrome).
 1. **Isolation & Headless Guarantees:**
-   * Launches system Chromium/Chrome (`/usr/bin/google-chrome`) strictly in **headless** mode with isolated arguments (`--no-sandbox`, `--disable-setuid-sandbox`, `--autoplay-policy=no-user-gesture-required`).
+   * Launches Chromium strictly in **headless** mode with isolated arguments (`--no-sandbox`, `--disable-setuid-sandbox`, `--autoplay-policy=no-user-gesture-required`).
    * Every test runs within an ephemeral incognito context (`browser.newContext()`) with designated viewport dimensions, destroying cookies, cache, and storage between suites.
 2. **Coverage Areas:**
    * **Desktop Cockpit Layout:** Validates header telemetry, active cabin badges, master pilot status, and three responsive panels (`#deck-01` HUD & cassette, `#deck-02` queue, `#deck-03` cabin & crew).
@@ -276,6 +305,19 @@ To validate real-world cockpit operation and browser-daemon interoperability wit
    * **Mobile Viewport (< 860px):** Emulates mobile devices (375x667), verifying sticky bottom navigation tabs (`#mobile-tabs`) and persistent synchronized miniplayers.
 3. **Audio Stream URL Parity:**
    * Normalizes camelCase (`streamUrl`) and snake_case (`stream_url`) payload serialization across Rust backend models and frontend JavaScript consumers.
+4. **Standalone Scenario (ticket #103):** A dedicated scenario spawns a
+   second daemon configured exactly like the embedded core
+   (`LACRAIA_RESOLUTION_MODE=embedded`, loopback, private data dir, a
+   `PATH` with no `yt-dlp` on it) and proves the standalone contract of
+   ticket #102 in both directions:
+   * *Success:* search → enqueue (with the fixture `mbid`) → resolve from
+     the cache fixture → the track leaves `PENDING` as cached and the
+     audio engine actually plays it.
+   * *Visible error:* with network resolution disabled
+     (`LACRAIA_OFFLINE=1`) and no cache fixture, resolving fails with the
+     Tier 1 error preserved (never a yt-dlp error), the cockpit surfaces
+     the failure, and the queue item leaves `PENDING` for the `FAILED`
+     pill instead of spinning forever.
 
 ---
 
@@ -356,7 +398,7 @@ To guarantee high velocity in development while maintaining complete systemic re
    * Execution: Rapid local check before feature testing.
 
 3. **Tier 3 — Canonical Regression E2E (`node run_tests.js`):**
-   * Scope: 19 core end-to-end scenarios covering security/roles, WebSocket protocols, station dials, cabin locks, and sliding lookahead.
+   * Scope: 20 core end-to-end scenarios covering security/roles, WebSocket protocols, station dials, cabin locks, sliding lookahead, and the standalone (embedded-mode) resolution contract. Fully hermetic: see the fixture design in §12.
    * Execution: Local integration validation during GOST Phase 8 Quality Gate.
 
 4. **Tier 4 — Exhaustive Deep Suite (`node run_tests.js --exhaustive`):**
