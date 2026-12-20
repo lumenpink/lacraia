@@ -193,6 +193,22 @@ pub extern "system" fn Java_in_twolp_lacraia_app_CoreBridge_nativeStop(
     }
 }
 
+#[cfg(test)]
+mod tests {
+    /// Ticket #102 / fase 7: `init_logging` precisa de fato instalar
+    /// o subscriber global — sem ele, o log do core some no Android.
+    #[test]
+    fn init_logging_installs_global_subscriber() {
+        super::init_logging();
+        assert!(
+            tracing::dispatcher::has_been_set(),
+            "após init_logging deve existir um dispatcher global"
+        );
+        // Segunda chamada é no-op seguro (Once).
+        super::init_logging();
+    }
+}
+
 #[no_mangle]
 pub extern "system" fn Java_in_twolp_lacraia_app_CoreBridge_nativeStatus(
     _env: JNIEnv,

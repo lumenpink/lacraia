@@ -96,12 +96,8 @@ impl MediaResolver {
     ) -> Self {
         let ytdlp_bin = std::env::var("YTDLP_BIN").unwrap_or_else(|_| "yt-dlp".to_string());
         let rp = Self::build_rustypipe(&storage_dir);
-        let resolve_timeout = std::env::var("LACRAIA_RESOLVE_TIMEOUT_SECS")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-            .filter(|v| *v > 0)
-            .map(Duration::from_secs)
-            .unwrap_or(Duration::from_secs(DEFAULT_RESOLVE_TIMEOUT_SECS));
+        let resolve_timeout =
+            Self::resolve_timeout_from_env(std::env::var("LACRAIA_RESOLVE_TIMEOUT_SECS").ok());
         Self {
             cache_dir,
             db,
@@ -118,6 +114,16 @@ impl MediaResolver {
         std::env::var("LACRAIA_OFFLINE")
             .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
             .unwrap_or(false)
+    }
+
+    /// Teto de resolução a partir de `LACRAIA_RESOLVE_TIMEOUT_SECS`:
+    /// só vale inteiro positivo; ausente, inválido ou zero cai no
+    /// padrão — teto zero desligaria a proteção sem querer.
+    fn resolve_timeout_from_env(raw: Option<String>) -> Duration {
+        raw.and_then(|v| v.parse::<u64>().ok())
+            .filter(|v| *v > 0)
+            .map(Duration::from_secs)
+            .unwrap_or(Duration::from_secs(DEFAULT_RESOLVE_TIMEOUT_SECS))
     }
 
     /// Constrói o cliente oxipipe com `storage_dir` explícito: o
@@ -1367,6 +1373,47 @@ mod tests {
             "o download deve abortar perto do teto, levou {:?}",
             elapsed
         );
+    }
+
+    /// Fase 7 (mutação): o teto de tempo só aceita inteiro positivo;
+    /// zero, lixo e ausência caem no padrão de 120 s.
+    #[test]
+    fn test_resolve_timeout_from_env_only_accepts_positive() {
+        let default = Duration::from_secs(DEFAULT_RESOLVE_TIMEOUT_SECS);
+        assert_eq!(MediaResolver::resolve_timeout_from_env(None), default);
+        assert_eq!(
+            MediaResolver::resolve_timeout_from_env(Some("0".to_string())),
+            default
+        );
+        assert_eq!(
+            MediaResolver::resolve_timeout_from_env(Some("abc".to_string())),
+            default
+        );
+        assert_eq!(
+            MediaResolver::resolve_timeout_from_env(Some("-5".to_string())),
+            default
+        );
+        assert_eq!(
+            MediaResolver::resolve_timeout_from_env(Some("30".to_string())),
+            Duration::from_secs(30)
+        );
+    }
+
+    /// Fase 7 (mutação): `LACRAIA_OFFLINE` só liga com `1` ou `true`
+    /// (sem caixa); qualquer outra coisa é desligado.
+    #[test]
+    fn test_env_offline_values() {
+        std::env::remove_var("LACRAIA_OFFLINE");
+        assert!(!MediaResolver::env_offline());
+        std::env::set_var("LACRAIA_OFFLINE", "1");
+        assert!(MediaResolver::env_offline());
+        std::env::set_var("LACRAIA_OFFLINE", "TRUE");
+        assert!(MediaResolver::env_offline());
+        std::env::set_var("LACRAIA_OFFLINE", "0");
+        assert!(!MediaResolver::env_offline());
+        std::env::set_var("LACRAIA_OFFLINE", "sim");
+        assert!(!MediaResolver::env_offline());
+        std::env::remove_var("LACRAIA_OFFLINE");
     }
 
     /// Aceite #102.4 (lado que compila): o resolver construído para o

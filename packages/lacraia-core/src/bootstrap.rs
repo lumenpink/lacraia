@@ -99,6 +99,17 @@ impl CoreConfig {
     }
 }
 
+/// Diretório de storage do oxipipe: o pai do banco quando ele existe
+/// (é o diretório de dados de quem hospeda); sem pai utilizável
+/// (banco relativo ao CWD), cai para o diretório de cache.
+fn storage_dir_for(db_path: &std::path::Path, cache_dir: &std::path::Path) -> PathBuf {
+    db_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| cache_dir.to_path_buf())
+}
+
 /// Handle de um core em execução. `stop()` encerra o servidor HTTP com
 /// graceful shutdown e aborta as tarefas de fundo (daemon de fila e
 /// ticker de telemetria).
@@ -166,12 +177,7 @@ pub async fn start_core(config: CoreConfig) -> CoreResult<CoreHandle> {
     ));
     // O storage do oxipipe mora no diretório de dados de quem hospeda
     // (pai do banco; no Android, o filesDir) — nunca no CWD.
-    let storage_dir = config
-        .db_path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .map(|p| p.to_path_buf())
-        .unwrap_or_else(|| config.cache_dir.clone());
+    let storage_dir = storage_dir_for(&config.db_path, &config.cache_dir);
     let resolver = Arc::new(MediaResolver::with_options(
         config.cache_dir.clone(),
         db.clone(),
@@ -225,6 +231,26 @@ pub async fn start_core(config: CoreConfig) -> CoreResult<CoreHandle> {
         server_task: Some(server_task),
         background: vec![ticker, daemon_task],
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// O pai do banco manda no storage; pai vazio (banco relativo)
+    /// cai para o cache — nunca o CWD implícito do oxipipe.
+    #[test]
+    fn storage_dir_for_prefers_db_parent() {
+        let cache = PathBuf::from("/dados/cache");
+        assert_eq!(
+            storage_dir_for(std::path::Path::new("/dados/lacraia.sqlite"), &cache),
+            PathBuf::from("/dados")
+        );
+        assert_eq!(
+            storage_dir_for(std::path::Path::new("lacraia.sqlite"), &cache),
+            cache
+        );
+    }
 }
 
 async fn bind_listener(config: &CoreConfig) -> CoreResult<(TcpListener, u16)> {

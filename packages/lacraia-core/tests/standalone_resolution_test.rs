@@ -152,6 +152,32 @@ fn test_cockpit_consumes_mbid_and_surfaces_errors() {
     );
 }
 
+/// A busca devolve o que o banco tem: com a seed presente, o
+/// resultado contém a faixa local (mata o mutante que trocava o
+/// corpo de `handle_search` por uma lista vazia constante).
+#[tokio::test]
+async fn test_search_returns_seeded_local_track() {
+    let (_db, app) = setup_test_context(true);
+
+    let req = Request::builder()
+        .uri("/api/search?q=Vai%20Lacraia&limit=8")
+        .method("GET")
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let results: Vec<serde_json::Value> =
+        serde_json::from_str(&String::from_utf8_lossy(&bytes)).unwrap();
+    assert!(
+        results.iter().any(|r| r["id"] == "mc serginho:vai lacraia"),
+        "a seed local deve aparecer nos resultados: {:?}",
+        results
+    );
+}
+
 /// Aceite #102.3: busca sem resultado local nem online devolve lista
 /// vazia — nunca a faixa sintética `Tripulação: <termo>`, que ninguém
 /// consegue tocar.
