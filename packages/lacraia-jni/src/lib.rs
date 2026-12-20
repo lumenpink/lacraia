@@ -193,6 +193,20 @@ pub extern "system" fn Java_in_twolp_lacraia_app_CoreBridge_nativeStop(
     }
 }
 
+#[no_mangle]
+pub extern "system" fn Java_in_twolp_lacraia_app_CoreBridge_nativeStatus(
+    _env: JNIEnv,
+    _class: JClass,
+) -> jint {
+    match CORE.lock() {
+        Ok(slot) => match slot.as_ref() {
+            Some(handle) if handle.is_running() => JNI_TRUE as jint,
+            _ => JNI_FALSE as jint,
+        },
+        Err(_) => JNI_FALSE as jint,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     /// Ticket #102 / fase 7: `init_logging` precisa de fato instalar
@@ -206,19 +220,5 @@ mod tests {
         );
         // Segunda chamada é no-op seguro (Once).
         super::init_logging();
-    }
-}
-
-#[no_mangle]
-pub extern "system" fn Java_in_twolp_lacraia_app_CoreBridge_nativeStatus(
-    _env: JNIEnv,
-    _class: JClass,
-) -> jint {
-    match CORE.lock() {
-        Ok(slot) => match slot.as_ref() {
-            Some(handle) if handle.is_running() => JNI_TRUE as jint,
-            _ => JNI_FALSE as jint,
-        },
-        Err(_) => JNI_FALSE as jint,
     }
 }

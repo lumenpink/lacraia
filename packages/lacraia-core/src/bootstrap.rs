@@ -233,26 +233,6 @@ pub async fn start_core(config: CoreConfig) -> CoreResult<CoreHandle> {
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// O pai do banco manda no storage; pai vazio (banco relativo)
-    /// cai para o cache — nunca o CWD implícito do oxipipe.
-    #[test]
-    fn storage_dir_for_prefers_db_parent() {
-        let cache = PathBuf::from("/dados/cache");
-        assert_eq!(
-            storage_dir_for(std::path::Path::new("/dados/lacraia.sqlite"), &cache),
-            PathBuf::from("/dados")
-        );
-        assert_eq!(
-            storage_dir_for(std::path::Path::new("lacraia.sqlite"), &cache),
-            cache
-        );
-    }
-}
-
 async fn bind_listener(config: &CoreConfig) -> CoreResult<(TcpListener, u16)> {
     if config.port == 0 || !config.port_fallback_scan {
         let listener = TcpListener::bind(SocketAddr::new(config.host, config.port)).await?;
@@ -272,4 +252,24 @@ async fn bind_listener(config: &CoreConfig) -> CoreResult<(TcpListener, u16)> {
     let listener = TcpListener::bind(SocketAddr::new(config.host, 0)).await?;
     let port = listener.local_addr()?.port();
     Ok((listener, port))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// O pai do banco manda no storage; pai vazio (banco relativo)
+    /// cai para o cache — nunca o CWD implícito do oxipipe.
+    #[test]
+    fn storage_dir_for_prefers_db_parent() {
+        let cache = PathBuf::from("/dados/cache");
+        assert_eq!(
+            storage_dir_for(std::path::Path::new("/dados/lacraia.sqlite"), &cache),
+            PathBuf::from("/dados")
+        );
+        assert_eq!(
+            storage_dir_for(std::path::Path::new("lacraia.sqlite"), &cache),
+            cache
+        );
+    }
 }

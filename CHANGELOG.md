@@ -6,6 +6,21 @@ commits e tickets da Gambi. Não inventar retroativamente.
 
 ## Não lançado
 
+- Standalone volta a carregar música (ticket #102): a busca do core
+  agora propaga o `mbid` do MusicBrainz em campo explícito e o gate
+  da fila (cockpit e `POST /api/queue`) o consome como prova — antes,
+  100% dos resultados da própria busca eram recusados e nenhuma
+  música entrava na fila no standalone. Busca sem resultado devolve
+  lista vazia (acabou a faixa sintética `Tripulação: <termo>`). O
+  core ganhou modo de resolução: no embarcado, o fallback `yt-dlp`
+  (inexistente no APK) é proibido e a falha devolvida é a original
+  do Tier 1 (oxipipe/VisionOS); no servidor, o fallback continua.
+  Resolução e download têm teto de tempo (padrão 120 s,
+  `LACRAIA_RESOLVE_TIMEOUT_SECS`) — nada fica `PENDING` para sempre:
+  o cockpit mostra o erro em toast e a faixa falhada ganha pill
+  `❌ FAILED`. No Android, a ponte JNI inicializa o log para o
+  logcat (tag `lacraia`) e o oxipipe grava o cache no `filesDir`.
+  Contrato em `docs/architecture.md` §5.1.
 - Publicação unificada (ticket #98): a versão de publicação de todos os
   artefatos sai de `scripts/resolve-publish-version.sh` (fonte única) —
   o `VERSION` já pré-release `-dev` é usado verbatim, sem o sufixo
