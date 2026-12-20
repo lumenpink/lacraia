@@ -1561,3 +1561,100 @@ pub fn build_app(state: AppState, site_dir: Option<PathBuf>) -> Router {
         .with_state(state)
         .merge(relay_app)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::similarity::SimilarityCandidate;
+
+    fn local_track(id: &str, artist: &str, title: &str) -> TrackRecord {
+        TrackRecord {
+            id: id.to_string(),
+            artist: artist.to_string(),
+            title: title.to_string(),
+            duration_sec: 210,
+            cached_path: None,
+            genres: None,
+            last_played_at: None,
+        }
+    }
+
+    fn mb_candidate(id: &str, artist: &str, title: &str, mbid: &str) -> SimilarityCandidate {
+        SimilarityCandidate {
+            id: id.to_string(),
+            artist: artist.to_string(),
+            title: title.to_string(),
+            match_score: 0.95,
+            mbid: Some(mbid.to_string()),
+            provider: "metabrainz".to_string(),
+            duration_sec: Some(210),
+        }
+    }
+
+    /// Aceite #102.1: o candidato online do MusicBrainz entra no
+    /// resultado com o `mbid` propagado — é esse campo que o gate do
+    /// cockpit e do `POST /api/queue` consomem.
+    #[test]
+    fn merge_search_results_propagates_mbid_from_online_candidate() {
+        let uuid = "5b719463-e578-43bb-a320-c75c8d002f23";
+        let results = merge_search_results(
+            vec![],
+            vec![mb_candidate(
+                "tim maia:azul da cor do mar",
+                "Tim Maia",
+                "Azul da Cor do Mar",
+                uuid,
+            )],
+            10,
+        );
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].id, "tim maia:azul da cor do mar");
+        assert_eq!(results[0].mbid.as_deref(), Some(uuid));
+    }
+
+    /// A faixa local que o provedor online também retornou ganha o
+    /// `mbid` por anotação (mesmo id), sem duplicar o resultado —
+    /// é o caminho da seed "Vai Lacraia" no standalone.
+    #[test]
+    fn merge_search_results_annotates_local_track_with_same_id() {
+        let uuid = "11111111-2222-3333-4444-555555555555";
+        let results = merge_search_results(
+            vec![local_track(
+                "mc serginho:vai lacraia",
+                "MC Serginho",
+                "Vai Lacraia",
+            )],
+            vec![mb_candidate(
+                "mc serginho:vai lacraia",
+                "MC Serginho",
+                "Vai Lacraia",
+                uuid,
+            )],
+            10,
+        );
+        assert_eq!(results.len(), 1, "candidato repetido não duplica");
+        assert_eq!(results[0].mbid.as_deref(), Some(uuid));
+    }
+
+    /// Aceite #102.3: sem resultado local nem online, o merge devolve
+    /// vazio — a faixa sintética da Tripulação não nasce aqui.
+    #[test]
+    fn merge_search_results_never_invents_synthetic_track() {
+        let results = merge_search_results(vec![], vec![], 10);
+        assert!(results.is_empty());
+    }
+
+    /// O limite da busca é respeitado somando local + online.
+    #[test]
+    fn merge_search_results_respects_limit() {
+        let results = merge_search_results(
+            vec![local_track("a:um", "A", "Um")],
+            vec![
+                mb_candidate("b:dois", "B", "Dois", "11111111-2222-3333-4444-555555555555"),
+                mb_candidate("c:tres", "C", "Três", "66666666-7777-8888-9999-000000000000"),
+            ],
+            2,
+        );
+        assert_eq!(results.len(), 2);
+    }
+}

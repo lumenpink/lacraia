@@ -1066,6 +1066,160 @@ mod tests {
         assert_eq!(MediaResolver::CACHE_EXTENSIONS, ["webm", "m4a", "opus"]);
     }
 
+    /// Escreve um `yt-dlp` falso que só registra a invocação num arquivo
+    /// marcador. Serve para provar quem tentou (ou não) o Tier 3.
+    #[cfg(unix)]
+    fn write_fake_ytdlp(dir: &Path, marker: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let script = dir.join("fake-yt-dlp");
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\necho invoked >> \"{}\"\nexit 0\n", marker.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        script
+    }
+
+    /// Aceite #102.2 (modo embarcado): com o Tier 1 falhando, o erro
+    /// devolvido é o do Tier 1, com a mensagem original — e nenhum
+    /// processo `yt-dlp` é tentado, porque ele não existe no APK.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_embedded_fallback_preserves_tier1_error_and_never_calls_ytdlp() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("ytdlp-invocado.txt");
+        let fake = write_fake_ytdlp(dir.path(), &marker);
+
+        let db = Database::open_in_memory().unwrap();
+        let mut resolver = MediaResolver::with_options(
+            dir.path().join("cache"),
+            db,
+            ResolutionMode::Embedded,
+            dir.path().join("storage"),
+        );
+        resolver.ytdlp_bin = fake.to_string_lossy().to_string();
+
+        let tier1_error = "oxipipe music search failed: simulated tier1 boom".to_string();
+        let err = resolver
+            .fallback_after_tier1_failure(
+                "Tim Maia",
+                "Azul da Cor do Mar",
+                210,
+                "tim_maia_azul_da_cor_do_mar",
+                tier1_error.clone(),
+            )
+            .await
+            .expect_err("modo embarcado deve propagar o erro do Tier 1");
+        assert!(
+            err.to_string().contains(&tier1_error),
+            "o erro devolvido deve preservar a mensagem do Tier 1, obtido: {}",
+            err
+        );
+        assert!(
+            !marker.exists(),
+            "yt-dlp jamais pode ser invocado no modo embarcado"
+        );
+    }
+
+    /// Aceite #102.2 (modo servidor): o fallback yt-dlp continua
+    /// existindo no servidor — a tentativa acontece (marcador criado) e
+    /// o erro é o do yt-dlp, não o do Tier 1.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn test_server_fallback_attempts_ytdlp() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("ytdlp-invocado.txt");
+        let fake = write_fake_ytdlp(dir.path(), &marker);
+
+        let db = Database::open_in_memory().unwrap();
+        let mut resolver = MediaResolver::with_options(
+            dir.path().join("cache"),
+            db,
+            ResolutionMode::Server,
+            dir.path().join("storage"),
+        );
+        resolver.ytdlp_bin = fake.to_string_lossy().to_string();
+
+        let err = resolver
+            .fallback_after_tier1_failure(
+                "Tim Maia",
+                "Azul da Cor do Mar",
+                210,
+                "tim_maia_azul_da_cor_do_mar",
+                "tier1 boom que nao deve vazar no modo servidor".to_string(),
+            )
+            .await
+            .expect_err("yt-dlp falso sem saída deve falhar a resolução");
+        assert!(
+            marker.exists(),
+            "no modo servidor o yt-dlp deve ser tentado como fallback"
+        );
+        assert!(
+            !err.to_string().contains("tier1 boom"),
+            "no modo servidor o erro final é o do fallback, obtido: {}",
+            err
+        );
+    }
+
+    /// Aceite #102.5 (resolver): um servidor de stream que aceita a
+    /// conexão e nunca responde não pode pendurar o download — o teto
+    /// de tempo aborta com erro explícito de timeout.
+    #[tokio::test]
+    async fn test_download_stream_direct_aborts_on_timeout() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            if let Ok((_socket, _)) = listener.accept().await {
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("pendurado.webm");
+        let start = std::time::Instant::now();
+        let res = MediaResolver::download_stream_direct(
+            &format!("http://{}/stream", addr),
+            1024,
+            &target,
+            std::time::Duration::from_millis(300),
+        )
+        .await;
+        let elapsed = start.elapsed();
+        server.abort();
+
+        let err = res.expect_err("download pendurado deve abortar no teto de tempo");
+        assert!(
+            err.contains("timed out"),
+            "o erro deve nomear o timeout, obtido: {}",
+            err
+        );
+        assert!(
+            elapsed < std::time::Duration::from_secs(5),
+            "o download deve abortar perto do teto, levou {:?}",
+            elapsed
+        );
+    }
+
+    /// Aceite #102.4 (lado que compila): o resolver construído para o
+    /// modo embarcado guarda o `storage_dir` configurado (dentro do
+    /// filesDir de quem hospeda) e o modo — nada de CWD implícito.
+    #[test]
+    fn test_resolver_with_options_keeps_mode_and_storage_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = dir.path().join("files").join("oxipipe");
+        let db = Database::open_in_memory().unwrap();
+        let resolver = MediaResolver::with_options(
+            dir.path().join("cache"),
+            db,
+            ResolutionMode::Embedded,
+            storage.clone(),
+        );
+        assert_eq!(resolver.mode(), ResolutionMode::Embedded);
+        assert_eq!(resolver.storage_dir(), storage.as_path());
+        assert!(resolver.resolve_timeout().as_secs() > 0);
+    }
+
     #[tokio::test]
     async fn test_cache_hit_accepts_webm_m4a_and_legacy_opus() {
         for ext in ["webm", "m4a", "opus"] {
