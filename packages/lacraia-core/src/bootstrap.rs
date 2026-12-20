@@ -7,7 +7,7 @@
 
 use crate::{
     build_app, AppState, CompositeSimilarityEngine, Database, MediaResolver, PlaybackHub,
-    QueueDaemon,
+    QueueDaemon, ResolutionMode,
 };
 use lacraia_shared::WsMessage;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -34,6 +34,9 @@ pub struct CoreConfig {
     pub cache_dir: PathBuf,
     pub site_dir: Option<PathBuf>,
     pub lastfm_key: Option<String>,
+    /// Modo de resolução (ticket #102): servidor admite o fallback
+    /// `yt-dlp`; embarcado o proíbe e preserva o erro do Tier 1.
+    pub resolution_mode: ResolutionMode,
     /// Chave master fornecida por quem sobe o core (standalone: gerada e
     /// guardada pelo app). Quando presente, é a fonte da verdade e é
     /// persistida no banco. Quando ausente, vale o comportamento do
@@ -74,6 +77,7 @@ impl CoreConfig {
             cache_dir,
             site_dir,
             lastfm_key: std::env::var("LASTFM_API_KEY").ok(),
+            resolution_mode: ResolutionMode::Server,
             master_key: None,
         }
     }
@@ -89,6 +93,7 @@ impl CoreConfig {
             cache_dir: data_dir.join("cache"),
             site_dir: None,
             lastfm_key: None,
+            resolution_mode: ResolutionMode::Embedded,
             master_key: None,
         }
     }
@@ -159,7 +164,20 @@ pub async fn start_core(config: CoreConfig) -> CoreResult<CoreHandle> {
         config.lastfm_key.clone(),
         db.clone(),
     ));
-    let resolver = Arc::new(MediaResolver::new(config.cache_dir.clone(), db.clone()));
+    // O storage do oxipipe mora no diretório de dados de quem hospeda
+    // (pai do banco; no Android, o filesDir) — nunca no CWD.
+    let storage_dir = config
+        .db_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| config.cache_dir.clone());
+    let resolver = Arc::new(MediaResolver::with_options(
+        config.cache_dir.clone(),
+        db.clone(),
+        config.resolution_mode,
+        storage_dir,
+    ));
 
     let (tx, _rx) = broadcast::channel::<WsMessage>(100);
     let hub = Arc::new(PlaybackHub::new(db.clone(), tx));

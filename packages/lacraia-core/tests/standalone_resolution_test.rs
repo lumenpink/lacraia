@@ -120,6 +120,38 @@ async fn test_queue_append_rejects_bogus_mbid_field() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
+/// Aceite #102.1/#102.2 (lado cockpit): o HTML consome o `mbid`
+/// explícito no portão, mostra o erro de resolução em toast e tem
+/// pill própria para `failed` — nada de PENDING eterno nem de
+/// "sintonizando" sem fim.
+#[test]
+fn test_cockpit_consumes_mbid_and_surfaces_errors() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+    let html = std::fs::read_to_string(root.join("site/app/index.html"))
+        .expect("ler site/app/index.html");
+
+    assert!(
+        html.contains("candidate.mbid"),
+        "o portão do cockpit deve consumir o campo mbid explícito"
+    );
+    assert!(
+        html.contains("mbid: candidate.mbid"),
+        "o fallback REST deve enviar o mbid ao POST /api/queue"
+    );
+    assert!(
+        html.contains("FALHA NA RESOLUÇÃO"),
+        "o erro de /api/resolve deve aparecer em toast"
+    );
+    assert!(
+        html.contains("pill-failed") && html.contains("❌ FAILED"),
+        "faixa failed deve ter pill própria, distinta de PENDING"
+    );
+}
+
 /// Aceite #102.3: busca sem resultado local nem online devolve lista
 /// vazia — nunca a faixa sintética `Tripulação: <termo>`, que ninguém
 /// consegue tocar.
