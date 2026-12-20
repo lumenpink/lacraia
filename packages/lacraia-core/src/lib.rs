@@ -1676,8 +1676,18 @@ mod tests {
         let results = merge_search_results(
             vec![local_track("a:um", "A", "Um")],
             vec![
-                mb_candidate("b:dois", "B", "Dois", "11111111-2222-3333-4444-555555555555"),
-                mb_candidate("c:tres", "C", "Três", "66666666-7777-8888-9999-000000000000"),
+                mb_candidate(
+                    "b:dois",
+                    "B",
+                    "Dois",
+                    "11111111-2222-3333-4444-555555555555",
+                ),
+                mb_candidate(
+                    "c:tres",
+                    "C",
+                    "Três",
+                    "66666666-7777-8888-9999-000000000000",
+                ),
             ],
             2,
         );

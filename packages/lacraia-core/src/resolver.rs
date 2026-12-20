@@ -1239,7 +1239,10 @@ mod tests {
         let script = dir.join("fake-yt-dlp");
         std::fs::write(
             &script,
-            format!("#!/bin/sh\necho invoked >> \"{}\"\nexit 0\n", marker.display()),
+            format!(
+                "#!/bin/sh\necho invoked >> \"{}\"\nexit 0\n",
+                marker.display()
+            ),
         )
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();

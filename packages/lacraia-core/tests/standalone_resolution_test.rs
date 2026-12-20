@@ -131,8 +131,8 @@ fn test_cockpit_consumes_mbid_and_surfaces_errors() {
         .unwrap()
         .parent()
         .unwrap();
-    let html = std::fs::read_to_string(root.join("site/app/index.html"))
-        .expect("ler site/app/index.html");
+    let html =
+        std::fs::read_to_string(root.join("site/app/index.html")).expect("ler site/app/index.html");
 
     assert!(
         html.contains("candidate.mbid"),
