@@ -6,6 +6,13 @@ commits e tickets da Gambi. Não inventar retroativamente.
 
 ## Não lançado
 
+- Identidade de pacote do delivery corrigida (ticket #112): o
+  `app_id` da frente `[mobile]` do `.gost/delivery.toml` volta a ser
+  `in.twolp.lacraia.app`, idêntico ao `applicationId` do app Android —
+  a divergência introduzida pelo ticket #82 criara a entrada órfã
+  `in.twolp.lacraia` no índice da Pratilera. Nova guarda mecânica em
+  `distribution_test.rs` falha se `app_id` e `applicationId`
+  divergirem outra vez.
 - Standalone volta a carregar música (ticket #102): a busca do core
   agora propaga o `mbid` do MusicBrainz em campo explícito e o gate
   da fila (cockpit e `POST /api/queue`) o consome como prova — antes,
