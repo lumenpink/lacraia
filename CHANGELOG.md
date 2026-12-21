@@ -6,6 +6,27 @@ commits e tickets da Gambi. Não inventar retroativamente.
 
 ## Não lançado
 
+- Suíte e2e Playwright ressuscitada (ticket #103): a suíte
+  (`tests/e2e/run_tests.js`) voltou a rodar de ponta a ponta sobre o
+  contrato do #102 — 20 cenários verdes e 3 exaustivos pulados por
+  padrão. O harness agora spawna o binário certo (`lacraia`, não
+  `lacraia-core`) com falha ruidosa nomeando caminho e causa, recusa
+  porta ocupada por daemon órfão de outra execução, e roda cada
+  execução com DB e cache em diretório temporário próprio (a raiz do
+  repo sai limpa). Nenhum cenário toca a rede externa: o MusicBrainz
+  é um servidor fixture local (`tests/e2e/fixtures.js`, apontado por
+  `LACRAIA_MUSICBRAINZ_URL`) e o áudio vem da Tier 0 (arquivos
+  fixture no cache da execução). Cenário novo cobre o standalone
+  embarcado só-Tier-1 sem `yt-dlp` no PATH: busca → fila → cache →
+  reprodução, e o caminho de erro com toast visível e a faixa fora
+  de PENDING. No core, duas bordas viraram configuráveis por
+  ambiente para a suíte poder ser hermética: `LACRAIA_MUSICBRAINZ_URL`
+  e `LACRAIA_RESOLUTION_MODE=embedded` em `server_from_env`. Os 19
+  cenários herdados foram revisados um a um contra o cockpit atual
+  (perfil padrão monousuário sem deck-03, player que nasce vazio,
+  seek pela duração de catálogo): asserts que mediam comportamento
+  aposentado foram corrigidos ou removidos com justificativa no
+  laudo do ticket. Desenho em `docs/architecture.md` §12.
 - Standalone volta a carregar música (ticket #102): a busca do core
   agora propaga o `mbid` do MusicBrainz em campo explícito e o gate
   da fila (cockpit e `POST /api/queue`) o consome como prova — antes,

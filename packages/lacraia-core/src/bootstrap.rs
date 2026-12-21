@@ -45,6 +45,18 @@ pub struct CoreConfig {
     pub master_key: Option<String>,
 }
 
+/// Modo de resolução a partir de `LACRAIA_RESOLUTION_MODE`: só o
+/// valor `embedded` seleciona o modo embarcado; ausente ou qualquer
+/// outro valor mantém o padrão histórico do binário (servidor). É a
+/// forma de a suíte e2e rodar o binário real na configuração do
+/// standalone (ticket #103) sem fork de lógica.
+fn resolution_mode_from_env(raw: Option<&str>) -> ResolutionMode {
+    match raw.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        Some("embedded") => ResolutionMode::Embedded,
+        _ => ResolutionMode::Server,
+    }
+}
+
 impl CoreConfig {
     /// Config do binário servidor, a partir do ambiente — mesmos defaults
     /// históricos do `main.rs`.
@@ -77,7 +89,9 @@ impl CoreConfig {
             cache_dir,
             site_dir,
             lastfm_key: std::env::var("LASTFM_API_KEY").ok(),
-            resolution_mode: ResolutionMode::Server,
+            resolution_mode: resolution_mode_from_env(
+                std::env::var("LACRAIA_RESOLUTION_MODE").ok().as_deref(),
+            ),
             master_key: None,
         }
     }
@@ -257,6 +271,29 @@ async fn bind_listener(config: &CoreConfig) -> CoreResult<(TcpListener, u16)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Só `embedded` (qualquer caixa, com espaços) muda o modo; o
+    /// resto — inclusive ausência — é o servidor histórico.
+    #[test]
+    fn resolution_mode_from_env_only_embedded_switches() {
+        assert_eq!(resolution_mode_from_env(None), ResolutionMode::Server);
+        assert_eq!(
+            resolution_mode_from_env(Some("server")),
+            ResolutionMode::Server
+        );
+        assert_eq!(
+            resolution_mode_from_env(Some("qualquer")),
+            ResolutionMode::Server
+        );
+        assert_eq!(
+            resolution_mode_from_env(Some("embedded")),
+            ResolutionMode::Embedded
+        );
+        assert_eq!(
+            resolution_mode_from_env(Some(" Embedded ")),
+            ResolutionMode::Embedded
+        );
+    }
 
     /// O pai do banco manda no storage; pai vazio (banco relativo)
     /// cai para o cache — nunca o CWD implícito do oxipipe.

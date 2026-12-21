@@ -20,17 +20,17 @@ import path from 'path';
 // (db::seed_defaults_if_empty), para a busca local e a "online"
 // convergirem nos mesmos ids `artista:título`.
 export const FIXTURE_CATALOG = [
-  { artist: 'MC Serginho', title: 'Vai Lacraia', mbid: '11111111-1111-4111-8111-111111111111', lengthMs: 240000 },
-  { artist: 'Chico Buarque', title: 'Construção', mbid: '22222222-2222-4222-8222-222222222222', lengthMs: 258000 },
-  { artist: 'Elis Regina & Tom Jobim', title: 'Águas de Março', mbid: '33333333-3333-4333-8333-333333333333', lengthMs: 212000 },
-  { artist: 'João Gilberto', title: 'Chega de Saudade', mbid: '44444444-4444-4444-8444-444444444444', lengthMs: 121000 },
-  { artist: 'Jorge Ben Jor', title: 'Taj Mahal', mbid: '55555555-5555-4555-8555-555555555555', lengthMs: 184000 },
-  { artist: 'Tim Maia', title: 'O Descobridor dos Sete Mares', mbid: '66666666-6666-4666-8666-666666666666', lengthMs: 262000 },
-  { artist: 'Cartola', title: 'As Rosas Não Falam', mbid: '77777777-7777-4777-8777-777777777777', lengthMs: 175000 },
-  { artist: 'Daft Punk', title: 'One More Time', mbid: '88888888-8888-4888-8888-888888888888', lengthMs: 320000 },
-  { artist: 'Kraftwerk', title: 'Autobahn', mbid: '99999999-9999-4999-8999-999999999999', lengthMs: 1360000 },
-  { artist: 'New Order', title: 'Blue Monday', mbid: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', lengthMs: 449000 },
-  { artist: 'Raul Seixas', title: 'Metamorfose Ambulante', mbid: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', lengthMs: 230000 },
+  { id: 'mc serginho:vai lacraia', artist: 'MC Serginho', title: 'Vai Lacraia', mbid: '11111111-1111-4111-8111-111111111111', lengthMs: 240000 },
+  { id: 'chico buarque:construcao', artist: 'Chico Buarque', title: 'Construção', mbid: '22222222-2222-4222-8222-222222222222', lengthMs: 258000 },
+  { id: 'elis regina & tom jobim:aguas de marco', artist: 'Elis Regina & Tom Jobim', title: 'Águas de Março', mbid: '33333333-3333-4333-8333-333333333333', lengthMs: 212000 },
+  { id: 'joao gilberto:chega de saudade', artist: 'João Gilberto', title: 'Chega de Saudade', mbid: '44444444-4444-4444-8444-444444444444', lengthMs: 121000 },
+  { id: 'jorge ben jor:taj mahal', artist: 'Jorge Ben Jor', title: 'Taj Mahal', mbid: '55555555-5555-4555-8555-555555555555', lengthMs: 184000 },
+  { id: 'tim maia:descobridor dos sete mares', artist: 'Tim Maia', title: 'O Descobridor dos Sete Mares', mbid: '66666666-6666-4666-8666-666666666666', lengthMs: 262000 },
+  { id: 'cartola:as rosas nao falam', artist: 'Cartola', title: 'As Rosas Não Falam', mbid: '77777777-7777-4777-8777-777777777777', lengthMs: 175000 },
+  { id: 'daft punk:one more time', artist: 'Daft Punk', title: 'One More Time', mbid: '88888888-8888-4888-8888-888888888888', lengthMs: 320000 },
+  { id: 'kraftwerk:autobahn', artist: 'Kraftwerk', title: 'Autobahn', mbid: '99999999-9999-4999-8999-999999999999', lengthMs: 1360000 },
+  { id: 'new order:blue monday', artist: 'New Order', title: 'Blue Monday', mbid: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', lengthMs: 449000 },
+  { id: 'raul seixas:metamorfose ambulante', artist: 'Raul Seixas', title: 'Metamorfose Ambulante', mbid: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', lengthMs: 230000 },
 ];
 
 function normalize(s) {
@@ -126,7 +126,18 @@ export function startFixtureMusicBrainz() {
 // O resolver reconhece o arquivo pela Tier 0 (cache local): o nome é o
 // "cache stem" da faixa (track_id com não-alfanuméricos virando '_').
 export function fixtureCacheStem(trackId) {
-  return trackId.replace(/[^A-Za-z0-9]/g, '_');
+  // Espelha o Rust: `c.is_alphanumeric()` é Unicode (letras acentuadas
+  // ficam; separadores e espaços viram '_').
+  return trackId.replace(/[^\p{L}\p{N}]/gu, '_');
+}
+
+// Grava o áudio fixture para TODO o catálogo no cache da execução.
+// Assim qualquer faixa que a busca/autopilot enfileirar resolve pela
+// Tier 0 — nenhum cenário encosta no YouTube de verdade.
+export function writeAllFixtureAudio(cacheDir) {
+  for (const entry of FIXTURE_CATALOG) {
+    writeFixtureAudio(cacheDir, entry.id);
+  }
 }
 
 export function writeFixtureAudio(cacheDir, trackId) {
