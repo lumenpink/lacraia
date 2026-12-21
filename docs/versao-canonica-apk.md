@@ -64,7 +64,9 @@ o `app_id` para `in.twolp.lacraia` sem conferir o `applicationId`: o
 índice ganhou a entrada órfã `in.twolp.lacraia` apontando para o APK
 `.app`. A guarda é mecânica: `distribution_test.rs`
 (`test_delivery_app_id_matches_android_application_id`) lê os dois
-arquivos e falha se divergirem.
+arquivos e falha se divergirem. Mutação dirigida na estreia da guarda
+(lacraia#112): reverter o `app_id` para `in.twolp.lacraia` derruba o
+teste; com o valor correto, volta a verde.
 
 ## Fronteira com o lacraia#98
 
