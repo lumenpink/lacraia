@@ -1,14 +1,22 @@
 import { chromium } from 'playwright';
 import { spawn } from 'child_process';
 import { fileURLToPath } from 'url';
+import fs from 'fs';
+import os from 'os';
 import path from 'path';
+import { startFixtureMusicBrainz, writeFixtureAudio } from './fixtures.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '../..');
 
+// O binário do core se chama `lacraia` (packages/lacraia-core, [[bin]]).
+const BINARY_PATH = path.resolve(REPO_ROOT, 'target/debug/lacraia');
+const MASTER_KEY = 'chave-de-teste-e2e-local';
+
 const BASE_URL = process.env.BASE_URL || 'http://127.0.0.1:2011';
-const CHROME_PATH = process.env.CHROME_PATH || '/usr/bin/google-chrome';
+// Sem CHROME_PATH, usa o Chromium empacotado do Playwright.
+const CHROME_PATH = process.env.CHROME_PATH || undefined;
 
 const IS_SMOKE = process.argv.includes('--smoke');
 const IS_EXHAUSTIVE = process.argv.includes('--exhaustive');
@@ -17,6 +25,9 @@ let passed = 0;
 let failed = 0;
 let skipped = 0;
 let spawnedServer = null;
+let fixtureMb = null;
+// Daemons extras (cenário standalone) e servidores a encerrar no fim.
+const extraDaemons = [];
 
 function assert(condition, message) {
   if (!condition) {
@@ -46,7 +57,85 @@ async function test(name, fn, options = {}) {
   }
 }
 
+// Diretório temporário por execução: DB e cache de teste vivem aqui,
+// nunca na raiz do repo (aceite #103.3).
+function makeRunTmpDir(label) {
+  const base = process.env.LACRAIA_E2E_TMP || os.tmpdir();
+  return fs.mkdtempSync(path.join(base, `lacraia-e2e-${label}-`));
+}
+
+// Sobe um daemon real (`target/debug/lacraia`) com as bordas externas
+// substituídas pelas fixtures. Falha de spawn é fail-fast e ruidosa:
+// nomeia o caminho do binário e a causa, nunca um timeout genérico
+// (aceite #103.1).
+async function startDaemon({ port, label, extraEnv = {}, envOverrides = null }) {
+  if (!fs.existsSync(BINARY_PATH)) {
+    throw new Error(
+      `Binário do core não encontrado em ${BINARY_PATH}. ` +
+        `Compile antes de rodar a suíte: cargo build -p lacraia-core`
+    );
+  }
+
+  const tmpRoot = makeRunTmpDir(label);
+  const cacheDir = path.join(tmpRoot, 'cache');
+  fs.mkdirSync(cacheDir, { recursive: true });
+
+  const baseEnv = {
+    ...process.env,
+    PORT: String(port),
+    LACRAIA_MASTER_KEY: MASTER_KEY,
+    LACRAIA_SITE_DIR: path.resolve(REPO_ROOT, 'site'),
+    LACRAIA_DB_PATH: path.join(tmpRoot, 'lacraia.sqlite'),
+    LACRAIA_CACHE_DIR: cacheDir,
+    LACRAIA_MUSICBRAINZ_URL: fixtureMb.url,
+    ...extraEnv,
+  };
+  // Sem Last.fm na suíte: a borda de similaridade é o MusicBrainz fixture.
+  delete baseEnv.LASTFM_API_KEY;
+  const env = envOverrides ? envOverrides(baseEnv) : baseEnv;
+
+  const baseUrl = `http://127.0.0.1:${port}`;
+  const proc = spawn(BINARY_PATH, [], { cwd: REPO_ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  let stderrTail = '';
+  proc.stderr.on('data', (d) => {
+    stderrTail = (stderrTail + d.toString()).slice(-4000);
+  });
+  proc.stdout.on('data', () => {});
+
+  const spawnError = new Promise((_, reject) => {
+    proc.once('error', (err) =>
+      reject(new Error(`Falha ao spawnar o daemon ${BINARY_PATH}: ${err.message}`))
+    );
+    proc.once('exit', (code, signal) =>
+      reject(
+        new Error(
+          `Daemon ${BINARY_PATH} encerrou antes do /health (code=${code}, signal=${signal}). ` +
+            `stderr: ${stderrTail.trim().slice(-800)}`
+        )
+      )
+    );
+  });
+
+  const ready = (async () => {
+    const start = Date.now();
+    while (Date.now() - start < 30000) {
+      try {
+        const res = await fetch(`${baseUrl}/health`);
+        if (res.ok) return;
+      } catch (_) {}
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    throw new Error(
+      `Daemon ${BINARY_PATH} não respondeu /health em 30s em ${baseUrl}. stderr: ${stderrTail.trim().slice(-800)}`
+    );
+  })();
+
+  await Promise.race([ready, spawnError]);
+  return { proc, baseUrl, tmpRoot, cacheDir };
+}
+
 async function ensureBackendReady() {
+  const port = new URL(BASE_URL).port || '2011';
   try {
     const res = await fetch(`${BASE_URL}/health`);
     if (res.ok) {
@@ -57,49 +146,29 @@ async function ensureBackendReady() {
     // Not running, proceed to spawn
   }
 
-  console.log(`   🚀 Spawning local lacraia-core daemon on port 2011...`);
-  const binaryPath = path.resolve(REPO_ROOT, 'target/debug/lacraia-core');
-
-  spawnedServer = spawn(binaryPath, [], {
-    cwd: REPO_ROOT,
-    env: {
-      ...process.env,
-      PORT: process.env.PORT || (new URL(BASE_URL).port || '2011'),
-      LACRAIA_MASTER_KEY: 'chave-de-teste-e2e-local',
-      LACRAIA_SITE_DIR: path.resolve(REPO_ROOT, 'site'),
-      LACRAIA_DB_PATH: process.env.LACRAIA_DB_PATH || path.resolve(REPO_ROOT, 'lacraia.sqlite'),
-      LACRAIA_CACHE_DIR: path.resolve(REPO_ROOT, 'cache'),
-    },
-    stdio: 'ignore',
-  });
-
-  const start = Date.now();
-  while (Date.now() - start < 12000) {
-    try {
-      const res = await fetch(`${BASE_URL}/health`);
-      if (res.ok) {
-        console.log(`   ✅ Backend server ready at ${BASE_URL}\n`);
-        return;
-      }
-    } catch (_) {}
-    await new Promise((r) => setTimeout(r, 200));
-  }
-  throw new Error(`Backend server failed to start within 12s at ${BASE_URL}`);
+  console.log(`   🚀 Spawning local lacraia daemon on port ${port}...`);
+  const daemon = await startDaemon({ port, label: 'main' });
+  spawnedServer = daemon.proc;
+  console.log(`   ✅ Backend server ready at ${BASE_URL}\n`);
 }
 
 async function main() {
-  const modeLabel = IS_SMOKE ? 'SMOKE (< 5s, Vital Sanity)' : IS_EXHAUSTIVE ? 'EXHAUSTIVE / DEEP STRESS' : 'REGRESSION (19 Scenarios)';
+  const modeLabel = IS_SMOKE ? 'SMOKE (< 5s, Vital Sanity)' : IS_EXHAUSTIVE ? 'EXHAUSTIVE / DEEP STRESS' : 'REGRESSION (20 Scenarios)';
   console.log(`\n🦂 [LA CRAIA :: PLAYWRIGHT E2E SUITE]`);
   console.log(`   Mode: ${modeLabel}`);
   console.log(`   Target: ${BASE_URL}`);
-  console.log(`   Browser: ${CHROME_PATH} (Headless, Ephemeral Incognito Contexts)`);
+  console.log(`   Browser: ${CHROME_PATH || 'Playwright Chromium'} (Headless, Ephemeral Incognito Contexts)`);
   console.log(`------------------------------------------------------------\n`);
+
+  // Borda MusicBrainz hermética: servidor fixture local (ticket #103).
+  fixtureMb = await startFixtureMusicBrainz();
+  console.log(`   🎭 MusicBrainz fixture at ${fixtureMb.url}`);
 
   await ensureBackendReady();
 
   const browser = await chromium.launch({
     headless: true,
-    executablePath: CHROME_PATH,
+    ...(CHROME_PATH ? { executablePath: CHROME_PATH } : {}),
     args: [
       '--no-sandbox',
       '--disable-setuid-sandbox',
@@ -1264,6 +1333,99 @@ async function main() {
       await context.close();
     });
 
+    // -------------------------------------------------------------
+    // Test 20: Standalone (core embarcado) só-Tier-1 — ticket #103
+    // -------------------------------------------------------------
+    await test('Standalone Embedded : Search -> enqueue -> cache resolve -> playback; Tier 1 error visible, no yt-dlp', async () => {
+      // PATH só com um diretório-shim vazio: nenhum yt-dlp alcançável
+      // pelo daemon standalone, como no APK (o Tier 3 não existe lá).
+      const shimDir = makeRunTmpDir('path-shim');
+      const ytdlpReachable = await new Promise((resolve) => {
+        const probe = spawn('/bin/sh', ['-c', 'command -v yt-dlp'], { env: { PATH: shimDir } });
+        probe.once('exit', (code) => resolve(code === 0));
+        probe.once('error', () => resolve(false));
+      });
+      assert(!ytdlpReachable, 'Standalone PATH must NOT resolve yt-dlp');
+
+      const standaloneEnv = (baseEnv) => ({
+        ...baseEnv,
+        PATH: shimDir,
+        LACRAIA_RESOLUTION_MODE: 'embedded',
+        LACRAIA_OFFLINE: '1',
+      });
+
+      // --- Caminho de sucesso: fixture de áudio no cache (Tier 0) ---
+      const okDaemon = await startDaemon({ port: 2012, label: 'standalone-ok', envOverrides: standaloneEnv });
+      extraDaemons.push(okDaemon);
+      writeFixtureAudio(okDaemon.cacheDir, 'mc serginho:vai lacraia');
+
+      const okCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+      const okPage = await okCtx.newPage();
+      await okPage.goto(`${okDaemon.baseUrl}/app?master_key=${MASTER_KEY}`, { waitUntil: 'domcontentloaded' });
+
+      const okInput = okPage.locator('#enqueue-input');
+      await okInput.fill('Vai Lacraia');
+      const okDropdown = okPage.locator('#search-dropdown');
+      await okDropdown.waitFor({ state: 'visible', timeout: 5000 });
+      await okDropdown.locator('.search-item button[data-action="enqueue"]').first().click();
+
+      // O daemon resolve pela fixture de cache: a faixa sai de PENDING
+      // para CACHED sem rede e sem yt-dlp.
+      await okPage.waitForFunction(() => {
+        const el = document.getElementById('queue-list-container');
+        return el && el.textContent.includes('CACHED');
+      }, { timeout: 30000 });
+
+      // Reprodução de verdade no motor de áudio.
+      await okPage.locator('.queue-item-row button:has-text("▶")').first().click();
+      await okPage.waitForFunction(() => {
+        const a = document.getElementById('audio-engine');
+        return a && !a.paused && a.currentTime > 0.05;
+      }, { timeout: 15000 });
+      const okTitle = await okPage.locator('#track-title').textContent();
+      assert(okTitle.toUpperCase().includes('VAI LACRAIA'), `Standalone must play Vai Lacraia, got '${okTitle}'`);
+      await okCtx.close();
+
+      // --- Caminho de erro: sem fixture, Tier 1 indisponível ---
+      const errDaemon = await startDaemon({ port: 2013, label: 'standalone-err', envOverrides: standaloneEnv });
+      extraDaemons.push(errDaemon);
+
+      const errCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+      const errPage = await errCtx.newPage();
+      await errPage.goto(`${errDaemon.baseUrl}/app?master_key=${MASTER_KEY}`, { waitUntil: 'domcontentloaded' });
+
+      const errInput = errPage.locator('#enqueue-input');
+      await errInput.fill('Construção');
+      const errDropdown = errPage.locator('#search-dropdown');
+      await errDropdown.waitFor({ state: 'visible', timeout: 5000 });
+      await errDropdown.locator('.search-item button[data-action="enqueue"]').first().click();
+
+      // A faixa sai de PENDING para FAILED (nada de giro eterno).
+      await errPage.waitForFunction(() => {
+        const el = document.getElementById('queue-list-container');
+        return el && el.textContent.includes('FAILED');
+      }, { timeout: 30000 });
+
+      // E o erro do Tier 1 aparece no cockpit, sem menção a yt-dlp.
+      await errInput.fill('Construção');
+      await errDropdown.waitFor({ state: 'visible', timeout: 5000 });
+      await errDropdown.locator('.search-item button[data-action="play_now"]').first().click();
+      await errPage.waitForFunction(() => {
+        const t = document.getElementById('search-toast');
+        return t && t.textContent.includes('FALHA NA RESOLUÇÃO');
+      }, { timeout: 15000 });
+      const toastText = await errPage.locator('#search-toast').textContent();
+      assert(
+        toastText.includes('offline'),
+        `Toast must carry the preserved Tier 1 error, got '${toastText}'`
+      );
+      assert(
+        !toastText.toLowerCase().includes('yt-dlp'),
+        `Toast must NOT blame yt-dlp in embedded mode, got '${toastText}'`
+      );
+      await errCtx.close();
+    });
+
     // =============================================================
     // EXHAUSTIVE DEEP SUITE (Executed only when --exhaustive is set)
     // =============================================================
@@ -1429,6 +1591,16 @@ async function main() {
       try {
         console.log(`   🛑 Terminating auto-spawned backend server (PID: ${spawnedServer.pid})...`);
         spawnedServer.kill('SIGTERM');
+      } catch (_) {}
+    }
+    for (const d of extraDaemons) {
+      try {
+        d.proc.kill('SIGTERM');
+      } catch (_) {}
+    }
+    if (fixtureMb) {
+      try {
+        await fixtureMb.close();
       } catch (_) {}
     }
   }
