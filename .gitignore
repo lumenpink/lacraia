@@ -1,6 +1,8 @@
 # Rust
 target/
 **/*.rs.bk
+# Artefato da fase de mutação (cargo-mutants): relatório local, nunca commitado
+mutants.out/
 # Cargo.lock é versionado (build reproduzível)
 
 # Node / Cloudflare

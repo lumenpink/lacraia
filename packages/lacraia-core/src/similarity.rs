@@ -232,8 +232,23 @@ impl SimilarityEngine for LastFmProvider {
 // MetaBrainz / ListenBrainz Provider (Open Data, No Key Required)
 // ─────────────────────────────────────────────────────────────────────────────
 
+/// Endpoint padrão do MusicBrainz (borda externa do provedor).
+pub const DEFAULT_MUSICBRAINZ_URL: &str = "https://musicbrainz.org/ws/2/recording";
+
+/// URL efetiva do provedor: `LACRAIA_MUSICBRAINZ_URL` quando definida
+/// e não-vazia (a suíte e2e aponta para a fixture local — ticket #103);
+/// caso contrário, o endpoint público.
+pub fn musicbrainz_url() -> String {
+    std::env::var("LACRAIA_MUSICBRAINZ_URL")
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| DEFAULT_MUSICBRAINZ_URL.to_string())
+}
+
 pub struct MetaBrainzProvider {
     client: Client,
+    url: String,
 }
 
 impl MetaBrainzProvider {
@@ -243,7 +258,10 @@ impl MetaBrainzProvider {
             .user_agent("Lacraia/0.2.0 ( contact@2lp.in )")
             .build()
             .unwrap_or_default();
-        Self { client }
+        Self {
+            client,
+            url: musicbrainz_url(),
+        }
     }
 
     pub async fn search_tracks(
@@ -256,7 +274,7 @@ impl MetaBrainzProvider {
             "recording:\"{}\"^3 OR artist:\"{}\"^2 OR \"{}\"",
             clean, clean, clean
         );
-        let url = "https://musicbrainz.org/ws/2/recording";
+        let url = self.url.as_str();
         let resp = self
             .client
             .get(url)
@@ -344,7 +362,7 @@ impl SimilarityEngine for MetaBrainzProvider {
     ) -> Result<Vec<SimilarityCandidate>, SimilarityError> {
         // Query MusicBrainz search for recording matches
         let query = format!("artist:\"{}\" AND recording:\"{}\"", artist, track);
-        let url = "https://musicbrainz.org/ws/2/recording";
+        let url = self.url.as_str();
         let resp = self
             .client
             .get(url)
@@ -706,6 +724,20 @@ impl SimilarityEngine for CompositeSimilarityEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A URL do provedor é a padrão sem ambiente, e a do ambiente
+    /// quando `LACRAIA_MUSICBRAINZ_URL` está definida (borda da
+    /// fixture e2e, ticket #103); valor vazio não vale.
+    #[test]
+    fn musicbrainz_url_env_override() {
+        std::env::remove_var("LACRAIA_MUSICBRAINZ_URL");
+        assert_eq!(musicbrainz_url(), DEFAULT_MUSICBRAINZ_URL);
+        std::env::set_var("LACRAIA_MUSICBRAINZ_URL", "http://127.0.0.1:9/fixture");
+        assert_eq!(musicbrainz_url(), "http://127.0.0.1:9/fixture");
+        std::env::set_var("LACRAIA_MUSICBRAINZ_URL", "   ");
+        assert_eq!(musicbrainz_url(), DEFAULT_MUSICBRAINZ_URL);
+        std::env::remove_var("LACRAIA_MUSICBRAINZ_URL");
+    }
 
     #[tokio::test]
     async fn test_composite_engine_offline_fallback() {
