@@ -4,7 +4,7 @@ target = "banca"
 
 [mobile]
 target = "pratilera"
-app_id = "in.twolp.lacraia"
+app_id = "in.twolp.lacraia.app"
 
 [sites]
 target = "cloudflare-pages"

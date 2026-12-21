@@ -137,6 +137,50 @@ fn test_android_gradle_canonical_package_ids() {
 }
 
 #[test]
+fn test_delivery_app_id_matches_android_application_id() {
+    let repo_root = get_repo_root();
+
+    let delivery_path = repo_root.join(".gost/delivery.toml");
+    let delivery = fs::read_to_string(&delivery_path).expect("Leitura de .gost/delivery.toml");
+    let mobile_section = delivery
+        .split("[mobile]")
+        .nth(1)
+        .expect(".gost/delivery.toml deve ter a frente [mobile]");
+    let app_id = mobile_section
+        .lines()
+        .map(str::trim)
+        .find_map(|line| {
+            line.strip_prefix("app_id")?
+                .split('=')
+                .nth(1)
+                .map(|v| v.trim().trim_matches('"').to_string())
+        })
+        .expect(".gost/delivery.toml [mobile] deve declarar app_id");
+
+    let app_gradle_path = repo_root.join("packages/lacraia-android/app/build.gradle.kts");
+    let app_gradle = fs::read_to_string(&app_gradle_path).expect("Leitura de app/build.gradle.kts");
+    let application_id = app_gradle
+        .lines()
+        .map(str::trim)
+        .find_map(|line| {
+            line.strip_prefix("applicationId")?
+                .split('=')
+                .nth(1)
+                .map(|v| v.trim().trim_matches('"').to_string())
+        })
+        .expect("app/build.gradle.kts deve declarar applicationId");
+
+    assert_eq!(
+        app_id, application_id,
+        "app_id do .gost/delivery.toml deve ser idêntico ao applicationId do app Android"
+    );
+    assert_eq!(
+        app_id, "in.twolp.lacraia.app",
+        "app_id deve ser o package canônico in.twolp.lacraia.app"
+    );
+}
+
+#[test]
 fn test_ci_workflow_apk_publishing_step() {
     let repo_root = get_repo_root();
     let ci_yaml_path = repo_root.join(".forgejo/workflows/ci.yml");
