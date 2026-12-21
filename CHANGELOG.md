@@ -6,6 +6,13 @@ commits e tickets da Gambi. Não inventar retroativamente.
 
 ## Não lançado
 
+- Identidade de pacote do delivery corrigida (ticket #112): o
+  `app_id` da frente `[mobile]` do `.gost/delivery.toml` volta a ser
+  `in.twolp.lacraia.app`, idêntico ao `applicationId` do app Android —
+  a divergência introduzida pelo ticket #82 criara a entrada órfã
+  `in.twolp.lacraia` no índice da Pratilera. Nova guarda mecânica em
+  `distribution_test.rs` falha se `app_id` e `applicationId`
+  divergirem outra vez.
 - Suíte e2e Playwright ressuscitada (ticket #103): a suíte
   (`tests/e2e/run_tests.js`) voltou a rodar de ponta a ponta sobre o
   contrato do #102 — 20 cenários verdes e 3 exaustivos pulados por
@@ -27,6 +34,7 @@ commits e tickets da Gambi. Não inventar retroativamente.
   seek pela duração de catálogo): asserts que mediam comportamento
   aposentado foram corrigidos ou removidos com justificativa no
   laudo do ticket. Desenho em `docs/architecture.md` §12.
+
 - Standalone volta a carregar música (ticket #102): a busca do core
   agora propaga o `mbid` do MusicBrainz em campo explícito e o gate
   da fila (cockpit e `POST /api/queue`) o consome como prova — antes,

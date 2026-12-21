@@ -50,6 +50,24 @@ distribuídos deste repo.
 - A suíte de contrato `tests/test-check-apk-version.sh` exercita o
   script com dublê determinístico de `aapt` e roda no job `test` da CI.
 
+## Identidade de pacote no delivery (lacraia#112)
+
+O `app_id` da frente `[mobile]` do `.gost/delivery.toml` é a chave sob a
+qual o delivery (Kombinat) publica a La Craia no índice da Pratilera.
+Ele **tem de ser idêntico** ao `applicationId` do módulo `:app` em
+`packages/lacraia-android/app/build.gradle.kts`:
+`in.twolp.lacraia.app` (decisão da Lumen, 2026-12-21).
+
+Divergência entre os dois cria no índice uma entrada cujo id não é o
+package do binário — foi o que aconteceu quando o lacraia#82 padronizou
+o `app_id` para `in.twolp.lacraia` sem conferir o `applicationId`: o
+índice ganhou a entrada órfã `in.twolp.lacraia` apontando para o APK
+`.app`. A guarda é mecânica: `distribution_test.rs`
+(`test_delivery_app_id_matches_android_application_id`) lê os dois
+arquivos e falha se divergirem. Mutação dirigida na estreia da guarda
+(lacraia#112): reverter o `app_id` para `in.twolp.lacraia` derruba o
+teste; com o valor correto, volta a verde.
+
 ## Fronteira com o lacraia#98
 
 A Pratilera tem três entradas para a La Craia sobre dois arquivos APK:
