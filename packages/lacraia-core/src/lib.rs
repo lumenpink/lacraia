@@ -756,7 +756,14 @@ fn merge_search_results(
                 .unwrap_or(p);
             format!("/cache/{}", filename)
         });
-        let mbid = mbid_by_id.get(t.id.as_str()).map(|m| m.to_string());
+        // Ticket #114: a prova da faixa local é o `mbid` **gravado**
+        // nela; a anotação do candidato online da mesma consulta é
+        // só o reforço (é o que a mescla do #102 fazia, e segue
+        // valendo para linhas antigas anotáveis).
+        let mbid = t
+            .mbid
+            .clone()
+            .or_else(|| mbid_by_id.get(t.id.as_str()).map(|m| m.to_string()));
         results.push(TrackSearchResult {
             id: t.id,
             artist: t.artist,
@@ -967,7 +974,19 @@ pub async fn handle_queue_append(
             .get_track(&payload.track_id)
             .ok()
             .flatten()
-            .map(|t| !t.title.is_empty() && !t.artist.is_empty() && is_musicbrainz_validated(&t.id))
+            .map(|t| {
+                !t.title.is_empty()
+                    && !t.artist.is_empty()
+                    && (is_musicbrainz_validated(&t.id)
+                        // Ticket #114: a prova gravada na faixa
+                        // registrada vale — o cache é pré-validado
+                        // por construção (só contém o que passou
+                        // pelo MusicBrainz, com o mbid na entrada).
+                        || t.mbid
+                            .as_deref()
+                            .map(is_musicbrainz_validated)
+                            .unwrap_or(false))
+            })
             .unwrap_or(false)
     } else {
         true

@@ -674,6 +674,11 @@ impl Database {
             tracks.push(r?);
         }
 
+        // Ticket #114: resultado de busca é sempre MusicBrainz —
+        // faixa sem `mbid` gravado nunca é resultado, em nenhum
+        // termo (nem na listagem de termo vazio).
+        tracks.retain(|t| t.mbid.as_deref().is_some_and(|m| !m.is_empty()));
+
         if trimmed.is_empty() {
             tracks.sort_by_key(|a| a.title.to_lowercase());
             tracks.truncate(limit);
@@ -716,106 +721,6 @@ impl Database {
         let results: Vec<TrackRecord> =
             scored.into_iter().take(limit).map(|(_, trk)| trk).collect();
         Ok(results)
-    }
-
-    pub fn seed_defaults_if_empty(&self) -> Result<(), DbError> {
-        let conn = self.conn.lock().unwrap();
-        let count: i64 = conn.query_row("SELECT COUNT(*) FROM tracks", [], |row| row.get(0))?;
-        if count > 0 {
-            return Ok(());
-        }
-
-        let seeds = [
-            (
-                "mc serginho:vai lacraia",
-                "MC Serginho",
-                "Vai Lacraia",
-                240,
-                "funk carioca, proibidão, paredão",
-            ),
-            (
-                "chico buarque:construcao",
-                "Chico Buarque",
-                "Construção",
-                258,
-                "mpb, samba",
-            ),
-            (
-                "elis regina & tom jobim:aguas de marco",
-                "Elis Regina & Tom Jobim",
-                "Águas de Março",
-                212,
-                "bossa nova, mpb",
-            ),
-            (
-                "joao gilberto:chega de saudade",
-                "João Gilberto",
-                "Chega de Saudade",
-                121,
-                "bossa nova, samba",
-            ),
-            (
-                "jorge ben jor:taj mahal",
-                "Jorge Ben Jor",
-                "Taj Mahal",
-                184,
-                "samba rock, mpb",
-            ),
-            (
-                "tim maia:descobridor dos sete mares",
-                "Tim Maia",
-                "O Descobridor dos Sete Mares",
-                262,
-                "soul brasileiro, mpb",
-            ),
-            (
-                "cartola:as rosas nao falam",
-                "Cartola",
-                "As Rosas Não Falam",
-                175,
-                "samba de raiz",
-            ),
-            (
-                "daft punk:one more time",
-                "Daft Punk",
-                "One More Time",
-                320,
-                "french house, electronic",
-            ),
-            (
-                "kraftwerk:autobahn",
-                "Kraftwerk",
-                "Autobahn",
-                1360,
-                "electronic, krautrock",
-            ),
-            (
-                "new order:blue monday",
-                "New Order",
-                "Blue Monday",
-                449,
-                "synth-pop, new wave",
-            ),
-            (
-                "raul seixas:metamorfose ambulante",
-                "Raul Seixas",
-                "Metamorfose Ambulante",
-                230,
-                "rock brasileiro, mpb",
-            ),
-        ];
-
-        for (id, artist, title, dur, genres) in seeds {
-            conn.execute(
-                r#"
-                INSERT OR IGNORE INTO tracks (id, artist, title, duration_sec, genres)
-                VALUES (?1, ?2, ?3, ?4, ?5)
-                "#,
-                params![id, artist, title, dur, genres],
-            )?;
-        }
-
-        Ok(())
     }
 
     pub fn insert_edge(
@@ -3185,10 +3090,40 @@ mod tests {
         assert_eq!(invalid_role, None);
     }
 
+    /// Catálogo de prova dos testes de busca: as faixas que antes
+    /// nasciam como seeds entram agora como fixtures explícitas,
+    /// todas com `mbid` (ticket #114 — sem seeds, e busca só
+    /// devolve faixa provada).
+    fn insert_search_catalog(db: &Database) {
+        let catalog = [
+            ("mc serginho:vai lacraia", "MC Serginho", "Vai Lacraia", 240, "funk carioca, proibidão, paredão"),
+            ("chico buarque:construcao", "Chico Buarque", "Construção", 258, "mpb, samba"),
+            ("elis regina & tom jobim:aguas de marco", "Elis Regina & Tom Jobim", "Águas de Março", 212, "bossa nova, mpb"),
+            ("daft punk:one more time", "Daft Punk", "One More Time", 320, "french house, electronic"),
+            ("kraftwerk:autobahn", "Kraftwerk", "Autobahn", 1360, "electronic, krautrock"),
+        ];
+        for (i, (id, artist, title, dur, genres)) in catalog.iter().enumerate() {
+            db.upsert_track(&TrackRecord {
+                id: id.to_string(),
+                artist: artist.to_string(),
+                title: title.to_string(),
+                duration_sec: *dur,
+                cached_path: None,
+                genres: Some(genres.to_string()),
+                last_played_at: None,
+                mbid: Some(format!(
+                    "00000000-0000-4000-8000-{:012}",
+                    i + 1
+                )),
+            })
+            .unwrap();
+        }
+    }
+
     #[test]
     fn test_search_tracks_and_seeding() {
         let db = Database::open_in_memory().unwrap();
-        db.seed_defaults_if_empty().unwrap();
+        insert_search_catalog(&db);
 
         // 0. Search by seed zero (Vai Lacraia)
         let results = db.search_tracks("lacraia", 5).unwrap();
@@ -3265,7 +3200,22 @@ mod tests {
     #[test]
     fn test_get_recommendations_for_seed() {
         let db = Database::open_in_memory().unwrap();
-        db.seed_defaults_if_empty().unwrap();
+        insert_search_catalog(&db);
+        // Catálogo de apoio: recomendações vêm do fallback de
+        // catálogo, que precisa de pelo menos 6 faixas além da seed.
+        for i in 0..6 {
+            db.upsert_track(&TrackRecord {
+                id: format!("artista apoio:faixa {}", i),
+                artist: "Artista Apoio".into(),
+                title: format!("Faixa {}", i),
+                duration_sec: 180,
+                cached_path: None,
+                genres: Some("apoio".into()),
+                last_played_at: None,
+                mbid: Some(format!("10000000-0000-4000-8000-{:012}", i + 1)),
+            })
+            .unwrap();
+        }
 
         let recs = db
             .get_recommendations_for_seed("chico buarque:construcao", &[], 5)

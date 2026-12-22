@@ -235,7 +235,35 @@ async fn test_hermetic_offline_resolver_omits_network_and_player_client() {
 #[tokio::test]
 async fn test_autopilot_infinite_lookahead_maintenance() {
     let db = Database::open_in_memory().unwrap();
-    db.seed_defaults_if_empty().unwrap();
+
+    // Ticket #114: sem seeds — o catálogo do autopilot é fixture
+    // explícita e provada (todas com `mbid`), como faixas que
+    // entraram pelo MusicBrainz.
+    for (i, (id, artist, title)) in [
+        ("chico buarque:construcao", "Chico Buarque", "Construção"),
+        ("elis regina:aguas de marco", "Elis Regina", "Águas de Março"),
+        ("tim maia:azul da cor do mar", "Tim Maia", "Azul da Cor do Mar"),
+        ("jorge ben jor:taj mahal", "Jorge Ben Jor", "Taj Mahal"),
+        ("cartola:as rosas nao falam", "Cartola", "As Rosas Não Falam"),
+        ("daft punk:one more time", "Daft Punk", "One More Time"),
+        ("kraftwerk:autobahn", "Kraftwerk", "Autobahn"),
+        ("raul seixas:metamorfose ambulante", "Raul Seixas", "Metamorfose Ambulante"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        db.upsert_track(&lacraia_core::TrackRecord {
+            id: id.to_string(),
+            artist: artist.to_string(),
+            title: title.to_string(),
+            duration_sec: 200,
+            cached_path: None,
+            genres: Some("mpb".into()),
+            last_played_at: None,
+            mbid: Some(format!("20000000-0000-4000-8000-{:012}", i + 1)),
+        })
+        .unwrap();
+    }
 
     let cache_dir =
         std::env::temp_dir().join(format!("lacraia_test_autopilot_{}", uuid::Uuid::new_v4()));
