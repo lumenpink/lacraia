@@ -15,10 +15,11 @@ import fs from 'fs';
 import path from 'path';
 
 // Catálogo determinístico da fixture. Os `mbid`s são UUIDs fixos: são a
-// prova que o gate MusicBrainz (ticket #102) consome no fluxo
-// busca -> fila. Artista/título espelham as seeds locais do core
-// (db::seed_defaults_if_empty), para a busca local e a "online"
-// convergirem nos mesmos ids `artista:título`.
+// prova que o gate MusicBrainz (tickets #102/#114) consome no fluxo
+// busca -> fila. Desde o #114 o core não tem seeds: estas gravações
+// são a única fonte inicial, e a busca "online" (fixture) e a local
+// (depois de persistidas com o mbid) convergem nos mesmos ids
+// `artista:título`.
 export const FIXTURE_CATALOG = [
   { id: 'mc serginho:vai lacraia', artist: 'MC Serginho', title: 'Vai Lacraia', mbid: '11111111-1111-4111-8111-111111111111', lengthMs: 240000 },
   { id: 'chico buarque:construcao', artist: 'Chico Buarque', title: 'Construção', mbid: '22222222-2222-4222-8222-222222222222', lengthMs: 258000 },
