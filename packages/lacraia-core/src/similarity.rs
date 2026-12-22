@@ -360,13 +360,7 @@ impl MetaBrainzProvider {
     /// virar resultado (ticket #114).
     pub async fn recording_exists(&self, mbid: &str) -> bool {
         let url = format!("{}/{}", self.url.trim_end_matches('/'), mbid);
-        match self
-            .client
-            .get(&url)
-            .query(&[("fmt", "json")])
-            .send()
-            .await
-        {
+        match self.client.get(&url).query(&[("fmt", "json")]).send().await {
             Ok(resp) => resp.status().is_success(),
             Err(_) => false,
         }
@@ -381,11 +375,13 @@ impl MetaBrainzProvider {
         let results = self.search_tracks(&query, 5).await.ok()?;
         let want_artist = crate::db::strip_accents(&artist.to_lowercase());
         let want_title = crate::db::strip_accents(&title.to_lowercase());
-        results.into_iter().find(|c| {
-            crate::db::strip_accents(&c.artist.to_lowercase()) == want_artist
-                && crate::db::strip_accents(&c.title.to_lowercase()) == want_title
-        })?
-        .mbid
+        results
+            .into_iter()
+            .find(|c| {
+                crate::db::strip_accents(&c.artist.to_lowercase()) == want_artist
+                    && crate::db::strip_accents(&c.title.to_lowercase()) == want_title
+            })?
+            .mbid
     }
 }
 
@@ -757,12 +753,7 @@ impl SimilarityEngine for CompositeSimilarityEngine {
         // prova MusicBrainz. Seed desconhecida segue consultável
         // online; as arestas dela só persistem quando ela própria
         // já passou pelo MB e entrou no cache.
-        let seed_known = self
-            .db
-            .get_track(&seed_id)
-            .ok()
-            .flatten()
-            .is_some();
+        let seed_known = self.db.get_track(&seed_id).ok().flatten().is_some();
         if seed_known {
             let seed_record = TrackRecord {
                 id: seed_id.clone(),
@@ -1040,12 +1031,12 @@ mod mbid_contract_tests {
         );
         assert!(db.get_track("artista:afinidade provada").unwrap().is_some());
         assert!(
-            db.get_track("artista:afinidade sem prova").unwrap().is_none(),
+            db.get_track("artista:afinidade sem prova")
+                .unwrap()
+                .is_none(),
             "afinidade sem validação no MB não pode ser persistida"
         );
-        let edges = db
-            .get_similar_tracks("artista:provada", false, 10)
-            .unwrap();
+        let edges = db.get_similar_tracks("artista:provada", false, 10).unwrap();
         assert!(
             edges.iter().all(|(t, _)| t.mbid.is_some()),
             "aresta só existe para candidato provado"
@@ -1080,8 +1071,13 @@ mod mbid_contract_tests {
         };
         db.upsert_track(&seed).unwrap();
         db.upsert_track(&sim).unwrap();
-        db.insert_edge("joy division:disorder", "new order:ceremony", 0.94, "lastfm")
-            .unwrap();
+        db.insert_edge(
+            "joy division:disorder",
+            "new order:ceremony",
+            0.94,
+            "lastfm",
+        )
+        .unwrap();
 
         let engine = CompositeSimilarityEngine::new_offline(db);
         let results = engine

@@ -449,9 +449,8 @@ impl Database {
         // Coleta o legado: (id, artista, título, cached_path, tamanho)
         let mut legacy: Vec<(String, String, String, Option<String>, u64)> = Vec::new();
         {
-            let mut stmt = conn.prepare(
-                "SELECT id, artist, title, cached_path FROM tracks WHERE mbid IS NULL",
-            )?;
+            let mut stmt = conn
+                .prepare("SELECT id, artist, title, cached_path FROM tracks WHERE mbid IS NULL")?;
             let rows = stmt.query_map([], |row| {
                 Ok((
                     row.get::<_, String>(0)?,
@@ -3096,11 +3095,41 @@ mod tests {
     /// devolve faixa provada).
     fn insert_search_catalog(db: &Database) {
         let catalog = [
-            ("mc serginho:vai lacraia", "MC Serginho", "Vai Lacraia", 240, "funk carioca, proibidão, paredão"),
-            ("chico buarque:construcao", "Chico Buarque", "Construção", 258, "mpb, samba"),
-            ("elis regina & tom jobim:aguas de marco", "Elis Regina & Tom Jobim", "Águas de Março", 212, "bossa nova, mpb"),
-            ("daft punk:one more time", "Daft Punk", "One More Time", 320, "french house, electronic"),
-            ("kraftwerk:autobahn", "Kraftwerk", "Autobahn", 1360, "electronic, krautrock"),
+            (
+                "mc serginho:vai lacraia",
+                "MC Serginho",
+                "Vai Lacraia",
+                240,
+                "funk carioca, proibidão, paredão",
+            ),
+            (
+                "chico buarque:construcao",
+                "Chico Buarque",
+                "Construção",
+                258,
+                "mpb, samba",
+            ),
+            (
+                "elis regina & tom jobim:aguas de marco",
+                "Elis Regina & Tom Jobim",
+                "Águas de Março",
+                212,
+                "bossa nova, mpb",
+            ),
+            (
+                "daft punk:one more time",
+                "Daft Punk",
+                "One More Time",
+                320,
+                "french house, electronic",
+            ),
+            (
+                "kraftwerk:autobahn",
+                "Kraftwerk",
+                "Autobahn",
+                1360,
+                "electronic, krautrock",
+            ),
         ];
         for (i, (id, artist, title, dur, genres)) in catalog.iter().enumerate() {
             db.upsert_track(&TrackRecord {
@@ -3111,10 +3140,7 @@ mod tests {
                 cached_path: None,
                 genres: Some(genres.to_string()),
                 last_played_at: None,
-                mbid: Some(format!(
-                    "00000000-0000-4000-8000-{:012}",
-                    i + 1
-                )),
+                mbid: Some(format!("00000000-0000-4000-8000-{:012}", i + 1)),
             })
             .unwrap();
         }
@@ -3751,7 +3777,8 @@ mod mbid_contract_tests {
     #[test]
     fn mbid_roundtrip_and_never_erased_by_later_upsert() {
         let db = Database::open_in_memory().unwrap();
-        db.upsert_track(&track("artista:faixa", Some(MBID))).unwrap();
+        db.upsert_track(&track("artista:faixa", Some(MBID)))
+            .unwrap();
         let got = db.get_track("artista:faixa").unwrap().unwrap();
         assert_eq!(got.mbid.as_deref(), Some(MBID));
 
@@ -3794,10 +3821,8 @@ mod mbid_contract_tests {
     /// com registro ruidoso do que foi apagado.
     #[test]
     fn migration_purges_unproven_legacy_rows_and_files() {
-        let dir = std::env::temp_dir().join(format!(
-            "lacraia-mbid-migration-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("lacraia-mbid-migration-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let db_path = dir.join("legacy.db");

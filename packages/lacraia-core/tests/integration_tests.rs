@@ -241,13 +241,29 @@ async fn test_autopilot_infinite_lookahead_maintenance() {
     // entraram pelo MusicBrainz.
     for (i, (id, artist, title)) in [
         ("chico buarque:construcao", "Chico Buarque", "Construção"),
-        ("elis regina:aguas de marco", "Elis Regina", "Águas de Março"),
-        ("tim maia:azul da cor do mar", "Tim Maia", "Azul da Cor do Mar"),
+        (
+            "elis regina:aguas de marco",
+            "Elis Regina",
+            "Águas de Março",
+        ),
+        (
+            "tim maia:azul da cor do mar",
+            "Tim Maia",
+            "Azul da Cor do Mar",
+        ),
         ("jorge ben jor:taj mahal", "Jorge Ben Jor", "Taj Mahal"),
-        ("cartola:as rosas nao falam", "Cartola", "As Rosas Não Falam"),
+        (
+            "cartola:as rosas nao falam",
+            "Cartola",
+            "As Rosas Não Falam",
+        ),
         ("daft punk:one more time", "Daft Punk", "One More Time"),
         ("kraftwerk:autobahn", "Kraftwerk", "Autobahn"),
-        ("raul seixas:metamorfose ambulante", "Raul Seixas", "Metamorfose Ambulante"),
+        (
+            "raul seixas:metamorfose ambulante",
+            "Raul Seixas",
+            "Metamorfose Ambulante",
+        ),
     ]
     .iter()
     .enumerate()
