@@ -175,6 +175,7 @@ async fn test_relay_host_connector_auto_reconnect_and_passenger_queueing() {
         cached_path: None,
         genres: None,
         last_played_at: None,
+        mbid: None,
     })
     .unwrap();
 

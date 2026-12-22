@@ -344,6 +344,7 @@ impl QueueDaemon {
                 cached_path: None,
                 genres: None,
                 last_played_at: None,
+                mbid: None,
             };
             let _ = self.db.upsert_track(&record);
             if self
@@ -525,6 +526,7 @@ impl QueueDaemon {
                 cached_path: None,
                 genres: None,
                 last_played_at: None,
+                mbid: None,
             };
             let _ = self.db.upsert_track(&record);
             if self
@@ -642,6 +644,7 @@ mod tests {
             cached_path: None,
             genres: None,
             last_played_at: None,
+            mbid: None,
         };
 
         let dummy_entry = |id: i64, state: QueueState| QueueEntry {
@@ -703,6 +706,7 @@ mod tests {
             cached_path: Some("/cache/file.opus".into()),
             genres: None,
             last_played_at: None,
+            mbid: None,
         };
 
         let dummy_entry = |id: i64, state: QueueState| QueueEntry {
@@ -735,6 +739,7 @@ mod tests {
             cached_path: None,
             genres: None,
             last_played_at: None,
+            mbid: None,
         };
 
         let dummy_entry = |id: i64, state: QueueState| QueueEntry {
@@ -790,6 +795,7 @@ mod tests {
             cached_path: Some("/cache/vai_lacraia.opus".into()),
             genres: Some("funk".into()),
             last_played_at: None,
+            mbid: None,
         };
         db.upsert_track(&seed).unwrap();
         for i in 1..=15 {
@@ -801,6 +807,7 @@ mod tests {
                 cached_path: None,
                 genres: Some("funk".into()),
                 last_played_at: None,
+                mbid: None,
             };
             db.upsert_track(&trk).unwrap();
             db.insert_edge(
@@ -893,6 +900,7 @@ mod tests {
             cached_path: None,
             genres: Some("punk".into()),
             last_played_at: None,
+            mbid: None,
         };
 
         let dummy_entry = |id: i64, state: QueueState| QueueEntry {
@@ -935,6 +943,7 @@ mod tests {
             cached_path: Some("/cache/test_seed.opus".into()),
             genres: Some("punk".into()),
             last_played_at: None,
+            mbid: None,
         };
         db.upsert_track(&seed).unwrap();
         for i in 1..=25 {
@@ -946,6 +955,7 @@ mod tests {
                 cached_path: None,
                 genres: Some("punk".into()),
                 last_played_at: None,
+                mbid: None,
             };
             db.upsert_track(&trk).unwrap();
             db.insert_edge(
@@ -1061,6 +1071,7 @@ mod tests {
             cached_path: Some(fake_file.to_str().unwrap().into()),
             genres: None,
             last_played_at: None,
+            mbid: None,
         };
         db.upsert_track(&trk_a_playing).unwrap();
         db.enqueue_track_with_meta("trk:a_playing", Some("PILOTO"), "cabin_a")
@@ -1076,6 +1087,7 @@ mod tests {
                 cached_path: Some(fake_file.to_str().unwrap().into()),
                 genres: None,
                 last_played_at: None,
+                mbid: None,
             };
             db.upsert_track(&trk).unwrap();
             db.enqueue_track_with_meta(&trk.id, Some("AUTOPILOT"), "cabin_a")
@@ -1093,6 +1105,7 @@ mod tests {
             cached_path: Some(fake_file.to_str().unwrap().into()),
             genres: None,
             last_played_at: None,
+            mbid: None,
         };
         db.upsert_track(&trk_b_playing).unwrap();
         db.enqueue_track_with_meta("trk:b_playing", Some("PILOTO"), "cabin_b")
@@ -1108,6 +1121,7 @@ mod tests {
                 cached_path: None,
                 genres: None,
                 last_played_at: None,
+                mbid: None,
             };
             db.upsert_track(&trk).unwrap();
             db.enqueue_track_with_meta(&trk.id, Some("AUTOPILOT"), "cabin_b")

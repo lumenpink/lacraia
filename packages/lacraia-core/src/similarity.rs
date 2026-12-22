@@ -459,6 +459,7 @@ impl CompositeSimilarityEngine {
                 cached_path: None,
                 genres: None,
                 last_played_at: None,
+                mbid: None,
             };
 
             if let Err(e) = self.db.upsert_track(&record) {
@@ -516,6 +517,7 @@ impl CompositeSimilarityEngine {
                 cached_path: None,
                 genres: Some("jukebox".to_string()),
                 last_played_at: None,
+                mbid: None,
             };
             if let Err(e) = self.db.upsert_track(&record) {
                 warn!("Failed to persist search candidate {}: {}", c.id, e);
@@ -655,6 +657,7 @@ impl SimilarityEngine for CompositeSimilarityEngine {
             cached_path: None,
             genres: None,
             last_played_at: None,
+            mbid: None,
         };
         let _ = self.db.upsert_track(&seed_record);
 
@@ -751,6 +754,7 @@ mod tests {
             cached_path: Some("/cache/disorder.opus".into()),
             genres: Some("post-punk".into()),
             last_played_at: None,
+            mbid: None,
         };
 
         let sim = TrackRecord {
@@ -761,6 +765,7 @@ mod tests {
             cached_path: Some("/cache/ceremony.opus".into()),
             genres: Some("post-punk".into()),
             last_played_at: None,
+            mbid: None,
         };
 
         db.upsert_track(&seed).unwrap();
@@ -798,6 +803,7 @@ mod tests {
             cached_path: None,
             genres: Some("funk".into()),
             last_played_at: None,
+            mbid: None,
         };
         let s2 = TrackRecord {
             id: "tigrao:cerol".into(),
@@ -807,6 +813,7 @@ mod tests {
             cached_path: None,
             genres: Some("funk".into()),
             last_played_at: None,
+            mbid: None,
         };
         let rec1 = TrackRecord {
             id: "valesca:beijinho".into(),
@@ -816,6 +823,7 @@ mod tests {
             cached_path: None,
             genres: Some("funk".into()),
             last_played_at: None,
+            mbid: None,
         };
 
         db.upsert_track(&s1).unwrap();
@@ -848,6 +856,110 @@ mod tests {
         assert!(
             results.iter().any(|c| c.title == "Beijinho no Ombro"),
             "Candidates must include Beijinho no Ombro"
+        );
+    }
+}
+
+#[cfg(test)]
+mod mbid_contract_tests {
+    use super::*;
+
+    const MBID: &str = "5b719463-e578-43bb-a320-c75c8d002f23";
+
+    fn candidate(id: &str, mbid: Option<&str>, provider: &str) -> SimilarityCandidate {
+        SimilarityCandidate {
+            id: id.into(),
+            artist: "Artista Prova".into(),
+            title: "Faixa Prova".into(),
+            match_score: 0.9,
+            mbid: mbid.map(|m| m.to_string()),
+            provider: provider.into(),
+            duration_sec: Some(200),
+        }
+    }
+
+    /// Ticket #114, aceite 2: candidato sem `mbid` (fixture Last.fm
+    /// ou fallback local) não é persistido em `tracks` — nem pela
+    /// persistência de busca, nem pela de similaridade (nem a aresta).
+    #[test]
+    fn persist_paths_skip_unproven_candidates() {
+        let db = Database::open_in_memory().unwrap();
+        let engine = CompositeSimilarityEngine::new_offline(db.clone());
+
+        engine.persist_search_candidates(&[
+            candidate("artista:provada", Some(MBID), "metabrainz"),
+            candidate("artista:sem prova", None, "lastfm"),
+        ]);
+        let proven = db.get_track("artista:provada").unwrap();
+        assert!(proven.is_some(), "candidato provado persiste");
+        assert_eq!(proven.unwrap().mbid.as_deref(), Some(MBID));
+        assert!(
+            db.get_track("artista:sem prova").unwrap().is_none(),
+            "candidato sem mbid não pode ser persistido"
+        );
+
+        engine.persist_candidates(
+            "artista:provada",
+            &[
+                candidate("artista:afinidade provada", Some(MBID), "lastfm"),
+                candidate("artista:afinidade sem prova", None, "lastfm"),
+            ],
+        );
+        assert!(db.get_track("artista:afinidade provada").unwrap().is_some());
+        assert!(
+            db.get_track("artista:afinidade sem prova").unwrap().is_none(),
+            "afinidade sem validação no MB não pode ser persistida"
+        );
+        let edges = db
+            .get_similar_tracks("artista:provada", false, 10)
+            .unwrap();
+        assert!(
+            edges.iter().all(|(t, _)| t.mbid.is_some()),
+            "aresta só existe para candidato provado"
+        );
+    }
+
+    /// Ticket #114: o fallback local (offline) devolve o candidato
+    /// com o `mbid` **gravado** na faixa — é isso que faz a busca
+    /// offline de faixa cacheada enfileirar sem depender de rede.
+    #[tokio::test]
+    async fn local_fallback_candidates_carry_stored_mbid() {
+        let db = Database::open_in_memory().unwrap();
+        let seed = TrackRecord {
+            id: "joy division:disorder".into(),
+            artist: "Joy Division".into(),
+            title: "Disorder".into(),
+            duration_sec: 212,
+            cached_path: Some("/cache/disorder.webm".into()),
+            genres: Some("post-punk".into()),
+            last_played_at: None,
+            mbid: Some(MBID.into()),
+        };
+        let sim = TrackRecord {
+            id: "new order:ceremony".into(),
+            artist: "New Order".into(),
+            title: "Ceremony".into(),
+            duration_sec: 265,
+            cached_path: Some("/cache/ceremony.webm".into()),
+            genres: Some("post-punk".into()),
+            last_played_at: None,
+            mbid: Some("6b719463-e578-43bb-a320-c75c8d002f23".into()),
+        };
+        db.upsert_track(&seed).unwrap();
+        db.upsert_track(&sim).unwrap();
+        db.insert_edge("joy division:disorder", "new order:ceremony", 0.94, "lastfm")
+            .unwrap();
+
+        let engine = CompositeSimilarityEngine::new_offline(db);
+        let results = engine
+            .find_similar("Joy Division", "Disorder", 5)
+            .await
+            .unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(
+            results[0].mbid.as_deref(),
+            Some("6b719463-e578-43bb-a320-c75c8d002f23"),
+            "candidato local deve carregar o mbid gravado"
         );
     }
 }

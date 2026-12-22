@@ -59,6 +59,7 @@ async fn test_passenger_queue_quota_limit() {
             cached_path: None,
             genres: None,
             last_played_at: None,
+            mbid: None,
         })
         .unwrap();
     }
@@ -119,6 +120,7 @@ async fn test_ejection_purges_queue_and_records_history() {
             cached_path: None,
             genres: None,
             last_played_at: None,
+            mbid: None,
         })
         .unwrap();
     }
@@ -130,6 +132,7 @@ async fn test_ejection_purges_queue_and_records_history() {
         cached_path: None,
         genres: None,
         last_played_at: None,
+        mbid: None,
     })
     .unwrap();
 

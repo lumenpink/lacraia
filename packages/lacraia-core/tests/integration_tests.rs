@@ -83,6 +83,7 @@ async fn test_queue_daemon_failure_isolation() {
         cached_path: None,
         genres: None,
         last_played_at: None,
+        mbid: None,
     };
     db.upsert_track(&track).unwrap();
     let _qid = db.enqueue_track(track_id).unwrap();

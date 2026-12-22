@@ -94,6 +94,7 @@ async fn test_save_queue_and_load_playlist() {
         cached_path: None,
         genres: None,
         last_played_at: None,
+        mbid: None,
     };
     let trk2 = TrackRecord {
         id: "trk_pl_2".into(),
@@ -103,6 +104,7 @@ async fn test_save_queue_and_load_playlist() {
         cached_path: None,
         genres: None,
         last_played_at: None,
+        mbid: None,
     };
     db.upsert_track(&trk1).unwrap();
     db.upsert_track(&trk2).unwrap();

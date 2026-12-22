@@ -1026,6 +1026,7 @@ impl MediaResolver {
             cached_path: Some(target_path_str.clone()),
             genres: None,
             last_played_at: None,
+            mbid: None,
         };
         self.db.upsert_track(&record)?;
         self.db.mark_cached(&track_id, &target_path_str)?;

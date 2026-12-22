@@ -857,6 +857,7 @@ mod tests {
             cached_path: Some("/cache/heroes.opus".into()),
             genres: None,
             last_played_at: None,
+            mbid: None,
         };
         db.upsert_track(&track).unwrap();
         db.enqueue_track("trk_alpha").unwrap();
@@ -905,6 +906,7 @@ mod tests {
             cached_path: Some("/cache/daft_punk_one_more_time.opus".into()),
             genres: None,
             last_played_at: None,
+            mbid: None,
         };
         db.upsert_track(&track2).unwrap();
         let q_id = db.enqueue_track("trk_beta").unwrap();
@@ -930,6 +932,7 @@ mod tests {
             cached_path: Some("/cache/serginho_vai_lacraia.opus".into()),
             genres: None,
             last_played_at: None,
+            mbid: None,
         };
         db.upsert_track(&track3).unwrap();
         hub.dispatch_command(CommandAction::PlayNow {
@@ -957,6 +960,7 @@ mod tests {
             cached_path: None,
             genres: None,
             last_played_at: None,
+            mbid: None,
         };
         db.upsert_track(&track4).unwrap();
         hub.dispatch_command(CommandAction::QueueNext {
@@ -989,6 +993,7 @@ mod tests {
             cached_path: None,
             genres: None,
             last_played_at: None,
+            mbid: None,
         };
         db.upsert_track(&track5).unwrap();
         hub.dispatch_command(CommandAction::StartRadio {
@@ -1052,6 +1057,7 @@ mod tests {
             cached_path: None,
             genres: None,
             last_played_at: None,
+            mbid: None,
         };
         db.upsert_track(&track).unwrap();
 
@@ -1178,6 +1184,7 @@ mod tests {
             cached_path: Some("/cache/vai_lacraia.opus".into()),
             genres: None,
             last_played_at: None,
+            mbid: None,
         };
         db.upsert_track(&track).unwrap();
 
@@ -1245,6 +1252,7 @@ mod tests {
             cached_path: Some("/cache/vai_lacraia.opus".into()),
             genres: None,
             last_played_at: None,
+            mbid: None,
         };
         db.upsert_track(&track).unwrap();
 
@@ -1288,6 +1296,7 @@ mod tests {
             cached_path: None,
             genres: None,
             last_played_at: None,
+            mbid: None,
         };
         db.upsert_track(&uncached).unwrap();
 
@@ -1312,6 +1321,7 @@ mod tests {
             cached_path: Some("/cache/autobahn.opus".into()),
             genres: None,
             last_played_at: None,
+            mbid: None,
         };
         db.upsert_track(&cached).unwrap();
 

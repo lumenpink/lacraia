@@ -25,6 +25,7 @@ async fn test_decoupled_core_offline_queue_step() {
         cached_path: Some(fake_file.to_str().unwrap().to_string()),
         genres: None,
         last_played_at: None,
+        mbid: None,
     };
     db.upsert_track(&trk).unwrap();
     db.enqueue_track_with_meta(&trk.id, Some("OFFLINE_AUTONOMOUS"), "default")
@@ -79,6 +80,7 @@ async fn test_decoupled_resolver_local_cache_bypass() {
         cached_path: Some(fake_audio.to_str().unwrap().to_string()),
         genres: None,
         last_played_at: None,
+        mbid: None,
     };
     db.upsert_track(&track).unwrap();
 

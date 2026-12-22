@@ -109,6 +109,7 @@ async fn test_bouncer_approval_flow() {
         cached_path: None,
         genres: None,
         last_played_at: None,
+        mbid: None,
     })
     .unwrap();
 

@@ -1602,6 +1602,7 @@ mod tests {
             cached_path: None,
             genres: None,
             last_played_at: None,
+            mbid: None,
         }
     }
 
@@ -1692,5 +1693,36 @@ mod tests {
             2,
         );
         assert_eq!(results.len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod mbid_merge_tests {
+    use super::*;
+
+    /// Ticket #114, aceite 1 (metade da busca): resultado local
+    /// devolve o `mbid` **gravado** na faixa, mesmo sem nenhum
+    /// candidato online na mesma consulta — busca offline de faixa
+    /// cacheada não depende de anotação online.
+    #[test]
+    fn merge_search_results_uses_stored_local_mbid() {
+        let local = vec![TrackRecord {
+            id: "artista:faixa".into(),
+            artist: "Artista".into(),
+            title: "Faixa".into(),
+            duration_sec: 200,
+            cached_path: Some("/cache/faixa.webm".into()),
+            genres: None,
+            last_played_at: None,
+            mbid: Some("5b719463-e578-43bb-a320-c75c8d002f23".into()),
+        }];
+        let results = merge_search_results(local, vec![], 10);
+        assert_eq!(results.len(), 1);
+        assert_eq!(
+            results[0].mbid.as_deref(),
+            Some("5b719463-e578-43bb-a320-c75c8d002f23"),
+            "o mbid gravado na faixa local deve ir para o resultado"
+        );
+        assert!(results[0].cached);
     }
 }

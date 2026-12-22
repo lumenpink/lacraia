@@ -59,6 +59,10 @@ pub struct TrackRecord {
     pub cached_path: Option<String>,
     pub genres: Option<String>,
     pub last_played_at: Option<i64>,
+    /// Prova MusicBrainz da faixa (ticket #114): o identificador da
+    /// gravação no MusicBrainz, gravado na entrada. Faixa sem `mbid`
+    /// nunca é resultado de busca nem candidato de similaridade.
+    pub mbid: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -209,7 +213,8 @@ impl Database {
                 duration_sec INTEGER NOT NULL,
                 cached_path TEXT,
                 genres TEXT,
-                last_played_at INTEGER
+                last_played_at INTEGER,
+                mbid TEXT
             );
 
             CREATE TABLE IF NOT EXISTS similarity_edges (
@@ -389,6 +394,10 @@ impl Database {
             "ALTER TABLE passengers ADD COLUMN is_approved INTEGER NOT NULL DEFAULT 1",
             [],
         );
+        // Ticket #114: a coluna `mbid` entra por migração aditiva; a
+        // fritura do legado sem prova roda na mesma passagem, só na
+        // abertura em que a coluna é criada (ver `migrate_mbid_column`).
+        self.migrate_mbid_column(&conn)?;
 
         // Seed default cabin if not exists
         let default_pilot_token = std::env::var("LACRAIA_PILOT_TOKEN")
@@ -409,19 +418,153 @@ impl Database {
         Ok(())
     }
 
+    /// Migração do ticket #114: adiciona a coluna `mbid` a um banco
+    /// antigo e, na mesma passagem, **frita o legado sem prova** —
+    /// apaga a linha e o arquivo de áudio de toda faixa existente
+    /// (todas estão sem `mbid` no momento da migração). Fail fast
+    /// anti-legado (GOST §2.3), decisão do grill de 2026-12-22: sem
+    /// revalidação, sem biblioteca fantasma. A exclusão é ruidosa:
+    /// cada item é logado e o relatório fica gravado em
+    /// `system_settings` (`mbid_migration_purge_v1`). Só roda na
+    /// abertura em que a coluna é criada; banco que já tem a coluna
+    /// não frita nada.
+    fn migrate_mbid_column(&self, conn: &Connection) -> Result<(), DbError> {
+        let has_mbid = {
+            let mut stmt = conn.prepare("PRAGMA table_info(tracks)")?;
+            let cols = stmt.query_map([], |row| row.get::<_, String>(1))?;
+            let mut found = false;
+            for c in cols {
+                if c? == "mbid" {
+                    found = true;
+                }
+            }
+            found
+        };
+        if has_mbid {
+            return Ok(());
+        }
+
+        conn.execute("ALTER TABLE tracks ADD COLUMN mbid TEXT", [])?;
+
+        // Coleta o legado: (id, artista, título, cached_path, tamanho)
+        let mut legacy: Vec<(String, String, String, Option<String>, u64)> = Vec::new();
+        {
+            let mut stmt = conn.prepare(
+                "SELECT id, artist, title, cached_path FROM tracks WHERE mbid IS NULL",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                ))
+            })?;
+            for r in rows {
+                let (id, artist, title, cached_path) = r?;
+                let mut paths: Vec<String> = Vec::new();
+                if let Some(p) = &cached_path {
+                    paths.push(p.clone());
+                }
+                let mut size: u64 = 0;
+                {
+                    let mut estmt = conn.prepare(
+                        "SELECT file_path, file_size_bytes FROM cache_entries WHERE track_id = ?1",
+                    )?;
+                    let erows = estmt.query_map(params![id], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+                    })?;
+                    for e in erows {
+                        let (fp, fs) = e?;
+                        if !paths.contains(&fp) {
+                            paths.push(fp);
+                        }
+                        size = size.max(fs.max(0) as u64);
+                    }
+                }
+                if size == 0 {
+                    if let Some(p) = &cached_path {
+                        size = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+                    }
+                }
+                for p in &paths {
+                    match std::fs::remove_file(p) {
+                        Ok(()) => {}
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(e) => {
+                            tracing::warn!(
+                                "migração #114: falha ao fritar arquivo {} de {} — {}: {}",
+                                p,
+                                artist,
+                                title,
+                                e
+                            );
+                        }
+                    }
+                }
+                legacy.push((id, artist, title, cached_path, size));
+            }
+        }
+
+        if legacy.is_empty() {
+            return Ok(());
+        }
+
+        let now = Utc::now().timestamp();
+        let mut report = format!(
+            "Migração MusicBrainz (ticket #114) em {}: {} faixa(s) sem mbid fritada(s) (linha + arquivo):",
+            now,
+            legacy.len()
+        );
+        for (_, artist, title, cached_path, size) in &legacy {
+            let line = format!(
+                "\n- {} — {} ({} bytes, arquivo: {})",
+                artist,
+                title,
+                size,
+                cached_path.as_deref().unwrap_or("nenhum")
+            );
+            tracing::warn!("migração #114: fritando faixa sem mbid: {}", line.trim());
+            report.push_str(&line);
+        }
+
+        conn.execute("DELETE FROM tracks WHERE mbid IS NULL", [])?;
+        conn.execute(
+            "INSERT OR REPLACE INTO system_settings (key, value, updated_at) VALUES ('mbid_migration_purge_v1', ?1, ?2)",
+            params![report, now],
+        )?;
+        Ok(())
+    }
+
+    /// Relatório da fritura da migração do ticket #114, quando ela
+    /// aconteceu neste banco (`None` se a coluna já existia ou se
+    /// não havia legado sem prova).
+    pub fn mbid_migration_purge_report(&self) -> Result<Option<String>, DbError> {
+        let conn = self.conn.lock().unwrap();
+        let report: Option<String> = conn
+            .query_row(
+                "SELECT value FROM system_settings WHERE key = 'mbid_migration_purge_v1'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(report)
+    }
+
     pub fn upsert_track(&self, track: &TrackRecord) -> Result<(), DbError> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
             r#"
-            INSERT INTO tracks (id, artist, title, duration_sec, cached_path, genres, last_played_at)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            INSERT INTO tracks (id, artist, title, duration_sec, cached_path, genres, last_played_at, mbid)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
             ON CONFLICT(id) DO UPDATE SET
                 artist = excluded.artist,
                 title = excluded.title,
                 duration_sec = excluded.duration_sec,
                 cached_path = COALESCE(excluded.cached_path, tracks.cached_path),
                 genres = COALESCE(excluded.genres, tracks.genres),
-                last_played_at = COALESCE(excluded.last_played_at, tracks.last_played_at)
+                last_played_at = COALESCE(excluded.last_played_at, tracks.last_played_at),
+                mbid = COALESCE(excluded.mbid, tracks.mbid)
             "#,
             params![
                 track.id,
@@ -431,6 +574,7 @@ impl Database {
                 track.cached_path,
                 track.genres,
                 track.last_played_at,
+                track.mbid,
             ],
         )?;
         Ok(())
@@ -440,7 +584,7 @@ impl Database {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
             r#"
-            SELECT id, artist, title, duration_sec, cached_path, genres, last_played_at
+            SELECT id, artist, title, duration_sec, cached_path, genres, last_played_at, mbid
             FROM tracks
             WHERE id = ?1
             "#,
@@ -456,6 +600,7 @@ impl Database {
                 cached_path: row.get(4)?,
                 genres: row.get(5)?,
                 last_played_at: row.get(6)?,
+                mbid: row.get(7)?,
             }))
         } else {
             Ok(None)
@@ -473,7 +618,7 @@ impl Database {
 
         let mut stmt = conn.prepare(
             r#"
-            SELECT id, artist, title, duration_sec, cached_path, genres, last_played_at
+            SELECT id, artist, title, duration_sec, cached_path, genres, last_played_at, mbid
             FROM tracks
             "#,
         )?;
@@ -486,6 +631,7 @@ impl Database {
                 cached_path: row.get(4)?,
                 genres: row.get(5)?,
                 last_played_at: row.get(6)?,
+                mbid: row.get(7)?,
             })
         })?;
 
@@ -506,7 +652,7 @@ impl Database {
 
         let mut stmt = conn.prepare(
             r#"
-            SELECT id, artist, title, duration_sec, cached_path, genres, last_played_at
+            SELECT id, artist, title, duration_sec, cached_path, genres, last_played_at, mbid
             FROM tracks
             "#,
         )?;
@@ -519,6 +665,7 @@ impl Database {
                 cached_path: row.get(4)?,
                 genres: row.get(5)?,
                 last_played_at: row.get(6)?,
+                mbid: row.get(7)?,
             })
         })?;
 
@@ -705,7 +852,7 @@ impl Database {
         let conn = self.conn.lock().unwrap();
         let query = if only_cached {
             r#"
-            SELECT t.id, t.artist, t.title, t.duration_sec, t.cached_path, t.genres, t.last_played_at, e.weight
+            SELECT t.id, t.artist, t.title, t.duration_sec, t.cached_path, t.genres, t.last_played_at, t.mbid, e.weight
             FROM similarity_edges e
             JOIN tracks t ON t.id = e.target_track_id
             WHERE e.source_track_id = ?1 AND t.cached_path IS NOT NULL
@@ -714,7 +861,7 @@ impl Database {
             "#
         } else {
             r#"
-            SELECT t.id, t.artist, t.title, t.duration_sec, t.cached_path, t.genres, t.last_played_at, e.weight
+            SELECT t.id, t.artist, t.title, t.duration_sec, t.cached_path, t.genres, t.last_played_at, t.mbid, e.weight
             FROM similarity_edges e
             JOIN tracks t ON t.id = e.target_track_id
             WHERE e.source_track_id = ?1
@@ -734,8 +881,9 @@ impl Database {
                     cached_path: row.get(4)?,
                     genres: row.get(5)?,
                     last_played_at: row.get(6)?,
+                    mbid: row.get(7)?,
                 },
-                row.get(7)?,
+                row.get(8)?,
             ))
         })?;
 
@@ -760,7 +908,7 @@ impl Database {
         // 1. Traverse similarity edges from graph
         let mut stmt = conn.prepare(
             r#"
-            SELECT t.id, t.artist, t.title, t.duration_sec, t.cached_path, t.genres, t.last_played_at
+            SELECT t.id, t.artist, t.title, t.duration_sec, t.cached_path, t.genres, t.last_played_at, t.mbid
             FROM similarity_edges e
             JOIN tracks t ON t.id = e.target_track_id
             WHERE e.source_track_id = ?1
@@ -777,6 +925,7 @@ impl Database {
                 cached_path: row.get(4)?,
                 genres: row.get(5)?,
                 last_played_at: row.get(6)?,
+                mbid: row.get(7)?,
             })
         })?;
         for r in rows.flatten() {
@@ -804,7 +953,7 @@ impl Database {
 
         if let Some((artist, _genres)) = seed_opt {
             let mut stmt_artist = conn.prepare(
-                "SELECT id, artist, title, duration_sec, cached_path, genres, last_played_at FROM tracks WHERE artist = ?1 AND id != ?2 LIMIT 10",
+                "SELECT id, artist, title, duration_sec, cached_path, genres, last_played_at, mbid FROM tracks WHERE artist = ?1 AND id != ?2 LIMIT 10",
             )?;
             let artist_rows = stmt_artist.query_map(params![artist, seed_id], |row| {
                 Ok(TrackRecord {
@@ -815,6 +964,7 @@ impl Database {
                     cached_path: row.get(4)?,
                     genres: row.get(5)?,
                     last_played_at: row.get(6)?,
+                    mbid: row.get(7)?,
                 })
             })?;
             for r in artist_rows.flatten() {
@@ -833,7 +983,7 @@ impl Database {
 
         // 3. Fallback to catalog defaults (diverse seeds)
         let mut stmt_all = conn.prepare(
-            "SELECT id, artist, title, duration_sec, cached_path, genres, last_played_at FROM tracks WHERE id != ?1 ORDER BY id ASC LIMIT 30",
+            "SELECT id, artist, title, duration_sec, cached_path, genres, last_played_at, mbid FROM tracks WHERE id != ?1 ORDER BY id ASC LIMIT 30",
         )?;
         let all_rows = stmt_all.query_map(params![seed_id], |row| {
             Ok(TrackRecord {
@@ -844,6 +994,7 @@ impl Database {
                 cached_path: row.get(4)?,
                 genres: row.get(5)?,
                 last_played_at: row.get(6)?,
+                mbid: row.get(7)?,
             })
         })?;
         for r in all_rows.flatten() {
@@ -883,7 +1034,7 @@ impl Database {
         for seed_id in seed_ids {
             let mut stmt = conn.prepare(
                 r#"
-                SELECT t.id, t.artist, t.title, t.duration_sec, t.cached_path, t.genres, t.last_played_at, e.weight
+                SELECT t.id, t.artist, t.title, t.duration_sec, t.cached_path, t.genres, t.last_played_at, t.mbid, e.weight
                 FROM similarity_edges e
                 JOIN tracks t ON t.id = e.target_track_id
                 WHERE e.source_track_id = ?1
@@ -901,6 +1052,7 @@ impl Database {
                         cached_path: row.get(4)?,
                         genres: row.get(5)?,
                         last_played_at: row.get(6)?,
+                        mbid: row.get(7)?,
                     },
                     row.get::<_, f64>(7)?,
                 ))
@@ -945,7 +1097,7 @@ impl Database {
 
             if let Some((artist, _genres)) = seed_opt {
                 let mut stmt_artist = conn.prepare(
-                    "SELECT id, artist, title, duration_sec, cached_path, genres, last_played_at FROM tracks WHERE artist = ?1 LIMIT 10",
+                    "SELECT id, artist, title, duration_sec, cached_path, genres, last_played_at, mbid FROM tracks WHERE artist = ?1 LIMIT 10",
                 )?;
                 let artist_rows = stmt_artist.query_map(params![artist], |row| {
                     Ok(TrackRecord {
@@ -956,6 +1108,7 @@ impl Database {
                         cached_path: row.get(4)?,
                         genres: row.get(5)?,
                         last_played_at: row.get(6)?,
+                        mbid: row.get(7)?,
                     })
                 })?;
                 for r in artist_rows.flatten() {
@@ -974,7 +1127,7 @@ impl Database {
 
         // 3. Fallback to catalog defaults
         let mut stmt_all = conn.prepare(
-            "SELECT id, artist, title, duration_sec, cached_path, genres, last_played_at FROM tracks ORDER BY id ASC LIMIT 30",
+            "SELECT id, artist, title, duration_sec, cached_path, genres, last_played_at, mbid FROM tracks ORDER BY id ASC LIMIT 30",
         )?;
         let all_rows = stmt_all.query_map([], |row| {
             Ok(TrackRecord {
@@ -985,6 +1138,7 @@ impl Database {
                 cached_path: row.get(4)?,
                 genres: row.get(5)?,
                 last_played_at: row.get(6)?,
+                mbid: row.get(7)?,
             })
         })?;
         for r in all_rows.flatten() {
@@ -1233,7 +1387,7 @@ impl Database {
         let mut stmt = conn.prepare(
             r#"
             SELECT q.id, q.track_id, q.position, q.state, q.created_at, q.cabin_id, q.requested_by,
-                   t.artist, t.title, t.duration_sec, t.cached_path, t.genres, t.last_played_at
+                   t.artist, t.title, t.duration_sec, t.cached_path, t.genres, t.last_played_at, t.mbid
             FROM queue q
             LEFT JOIN tracks t ON t.id = q.track_id
             WHERE q.state IN ('pending', 'cached') AND q.cabin_id = ?1
@@ -1263,6 +1417,7 @@ impl Database {
                 cached_path: row.get(10)?,
                 genres: row.get(11)?,
                 last_played_at: row.get(12)?,
+                mbid: row.get(13)?,
             };
             Ok((entry, track))
         })?;
@@ -1301,7 +1456,7 @@ impl Database {
         let mut stmt = conn.prepare(
             r#"
             SELECT q.id, q.track_id, q.position, q.state, q.created_at, q.cabin_id, q.requested_by,
-                   t.artist, t.title, t.duration_sec, t.cached_path, t.genres, t.last_played_at
+                   t.artist, t.title, t.duration_sec, t.cached_path, t.genres, t.last_played_at, t.mbid
             FROM queue q
             LEFT JOIN tracks t ON t.id = q.track_id
             WHERE q.state != 'played' AND q.cabin_id = ?1
@@ -1343,6 +1498,7 @@ impl Database {
                     cached_path: row.get(10)?,
                     genres: row.get(11)?,
                     last_played_at: row.get(12)?,
+                    mbid: row.get(13)?,
                 },
             ))
         })?;
@@ -2776,6 +2932,7 @@ impl Database {
                     cached_path: None,
                     genres: None,
                     last_played_at: None,
+                    mbid: None,
                 };
                 self.upsert_track(&record)?;
                 tid
@@ -2805,6 +2962,7 @@ mod tests {
             cached_path: Some("/cache/rebel.opus".into()),
             genres: Some("glam rock".into()),
             last_played_at: None,
+            mbid: None,
         };
 
         let track2 = TrackRecord {
@@ -2815,6 +2973,7 @@ mod tests {
             cached_path: Some("/cache/20th.opus".into()),
             genres: Some("glam rock".into()),
             last_played_at: None,
+            mbid: None,
         };
 
         let track3 = TrackRecord {
@@ -2825,6 +2984,7 @@ mod tests {
             cached_path: None,
             genres: Some("proto-punk".into()),
             last_played_at: None,
+            mbid: None,
         };
 
         db.upsert_track(&track1).unwrap();
@@ -2860,6 +3020,7 @@ mod tests {
             cached_path: None,
             genres: Some("krautrock".into()),
             last_played_at: None,
+            mbid: None,
         };
         db.upsert_track(&track).unwrap();
 
@@ -3085,6 +3246,7 @@ mod tests {
             cached_path: None,
             genres: None,
             last_played_at: None,
+            mbid: None,
         };
         db.upsert_track(&track).unwrap();
         let _qid = db.enqueue_track(track_id).unwrap();
@@ -3171,6 +3333,7 @@ mod tests {
             cached_path: None,
             genres: None,
             last_played_at: None,
+            mbid: None,
         };
         let trk2 = TrackRecord {
             id: "trk_h2".into(),
@@ -3180,6 +3343,7 @@ mod tests {
             cached_path: None,
             genres: None,
             last_played_at: None,
+            mbid: None,
         };
         db.upsert_track(&trk1).unwrap();
         db.upsert_track(&trk2).unwrap();
@@ -3230,6 +3394,7 @@ mod tests {
             cached_path: None,
             genres: Some("funk carioca, paredao".into()),
             last_played_at: None,
+            mbid: None,
         };
         let s2 = TrackRecord {
             id: "s2".into(),
@@ -3239,6 +3404,7 @@ mod tests {
             cached_path: None,
             genres: Some("funk carioca".into()),
             last_played_at: None,
+            mbid: None,
         };
         let s3 = TrackRecord {
             id: "s3".into(),
@@ -3248,6 +3414,7 @@ mod tests {
             cached_path: None,
             genres: Some("funk carioca".into()),
             last_played_at: None,
+            mbid: None,
         };
 
         // Candidate 1: connected to BOTH s1 and s2 (high multi-seed affinity)
@@ -3259,6 +3426,7 @@ mod tests {
             cached_path: None,
             genres: Some("funk carioca".into()),
             last_played_at: None,
+            mbid: None,
         };
         // Candidate 2: connected only to s1
         let c2 = TrackRecord {
@@ -3269,6 +3437,7 @@ mod tests {
             cached_path: None,
             genres: Some("funk pop".into()),
             last_played_at: None,
+            mbid: None,
         };
         // Candidate 3: unrelated electronic track
         let c3 = TrackRecord {
@@ -3279,6 +3448,7 @@ mod tests {
             cached_path: None,
             genres: Some("electronic".into()),
             last_played_at: None,
+            mbid: None,
         };
 
         db.upsert_track(&s1).unwrap();
@@ -3602,5 +3772,154 @@ mod tests {
             loaded, updated,
             "Settings must persist across database calls"
         );
+    }
+}
+
+#[cfg(test)]
+mod mbid_contract_tests {
+    use super::*;
+    use std::io::Write;
+
+    const MBID: &str = "5b719463-e578-43bb-a320-c75c8d002f23";
+
+    fn track(id: &str, mbid: Option<&str>) -> TrackRecord {
+        TrackRecord {
+            id: id.into(),
+            artist: "Artista Prova".into(),
+            title: "Faixa Prova".into(),
+            duration_sec: 200,
+            cached_path: None,
+            genres: None,
+            last_played_at: None,
+            mbid: mbid.map(|m| m.to_string()),
+        }
+    }
+
+    /// Ticket #114: a prova entra na escrita e sobrevive a um
+    /// `upsert` posterior que não a conhece (o resolver, por
+    /// exemplo, regrava a faixa ao cachear, sem saber do `mbid`).
+    #[test]
+    fn mbid_roundtrip_and_never_erased_by_later_upsert() {
+        let db = Database::open_in_memory().unwrap();
+        db.upsert_track(&track("artista:faixa", Some(MBID))).unwrap();
+        let got = db.get_track("artista:faixa").unwrap().unwrap();
+        assert_eq!(got.mbid.as_deref(), Some(MBID));
+
+        let mut again = track("artista:faixa", None);
+        again.cached_path = Some("/cache/faixa.webm".into());
+        db.upsert_track(&again).unwrap();
+        let got = db.get_track("artista:faixa").unwrap().unwrap();
+        assert_eq!(
+            got.mbid.as_deref(),
+            Some(MBID),
+            "upsert sem mbid não pode apagar a prova gravada"
+        );
+        assert_eq!(got.cached_path.as_deref(), Some("/cache/faixa.webm"));
+    }
+
+    /// Ticket #114: resultado de busca local é sempre MusicBrainz —
+    /// faixa sem `mbid` gravado não aparece em `search_tracks`,
+    /// nem com termo casando, nem na listagem vazia.
+    #[test]
+    fn search_tracks_only_returns_proven_tracks() {
+        let db = Database::open_in_memory().unwrap();
+        db.upsert_track(&track("artista:provada", Some(MBID)))
+            .unwrap();
+        db.upsert_track(&track("artista:sem prova", None)).unwrap();
+
+        let results = db.search_tracks("artista", 10).unwrap();
+        assert_eq!(results.len(), 1, "só a faixa provada é resultado");
+        assert_eq!(results[0].id, "artista:provada");
+        assert_eq!(results[0].mbid.as_deref(), Some(MBID));
+
+        let all = db.search_tracks("", 10).unwrap();
+        assert!(
+            all.iter().all(|t| t.mbid.is_some()),
+            "listagem vazia também só devolve faixa provada"
+        );
+    }
+
+    /// Ticket #114, decisão 5 do grill: a migração que adiciona a
+    /// coluna `mbid` frita o legado sem prova — linha e arquivo —
+    /// com registro ruidoso do que foi apagado.
+    #[test]
+    fn migration_purges_unproven_legacy_rows_and_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "lacraia-mbid-migration-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("legacy.db");
+        let audio_path = dir.join("legado.webm");
+        {
+            let mut f = std::fs::File::create(&audio_path).unwrap();
+            f.write_all(b"audio-legado-12345").unwrap();
+        }
+        {
+            // Banco "antigo": tabela tracks sem a coluna mbid.
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE tracks (
+                    id TEXT PRIMARY KEY,
+                    artist TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    duration_sec INTEGER NOT NULL,
+                    cached_path TEXT,
+                    genres TEXT,
+                    last_played_at INTEGER
+                );",
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO tracks (id, artist, title, duration_sec, cached_path) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    "legado:faixa um",
+                    "Artista Legado",
+                    "Faixa Um",
+                    180,
+                    audio_path.to_str().unwrap()
+                ],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO tracks (id, artist, title, duration_sec) VALUES (?1, ?2, ?3, ?4)",
+                params!["legado:faixa dois", "Artista Legado", "Faixa Dois", 190],
+            )
+            .unwrap();
+        }
+
+        let db = Database::open(&db_path).unwrap();
+
+        // Linhas fritadas: nenhuma faixa sem prova resta.
+        let count: i64 = db
+            .conn
+            .lock()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM tracks", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0, "legado sem mbid deve ser fritado na migração");
+        // Arquivo frito junto.
+        assert!(
+            !audio_path.exists(),
+            "o arquivo de áudio da faixa sem prova deve ser apagado"
+        );
+        // Registro ruidoso: artista, título e tamanho no relatório.
+        let report = db
+            .mbid_migration_purge_report()
+            .unwrap()
+            .expect("a migração deve registrar o que fritou");
+        assert!(report.contains("Artista Legado"), "relatório: {}", report);
+        assert!(report.contains("Faixa Um"), "relatório: {}", report);
+        assert!(report.contains("Faixa Dois"), "relatório: {}", report);
+        assert!(report.contains("18 bytes"), "relatório: {}", report);
+
+        // Segunda abertura: coluna já existe, nada frita de novo e
+        // o relatório continua lá.
+        drop(db);
+        let db2 = Database::open(&db_path).unwrap();
+        assert!(db2.mbid_migration_purge_report().unwrap().is_some());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
