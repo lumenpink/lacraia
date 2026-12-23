@@ -122,7 +122,7 @@ PORT=8081 LACRAIA_MASTER_KEY=my_master_key LACRAIA_CACHE_DIR=/var/cache/la-craia
 
 ## Continuous Integration & Deployment
 
-Documentation and static assets are automatically published to Cloudflare Workers at [lacraia.2lp.in](https://lacraia.2lp.in) upon push to `main` via Forgejo Actions (`.forgejo/workflows/ci.yml`).
+Documentation and static assets are automatically published to Cloudflare Workers at [lacraia.2lp.in](https://lacraia.2lp.in) upon push to `main` via GitHub Actions (`.github/workflows/ci.yml`), with delivery dispatched by Gossnab/Kombinat — see `docs/ci-e-espelho-github.md`.
 
 ---
 

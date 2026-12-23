@@ -42,7 +42,8 @@ distribuídos deste repo.
     `ERR_VERSION_CODE_UNDEFINED`; sem `aapt` no ambiente,
     `ERR_AAPT_AUSENTE` (a ferramenta é da imagem do runner — nada de
     instalar em runtime no workflow).
-- A CI (`.forgejo/workflows/ci.yml`) roda o check no job `deploy-apk`,
+- A CI (`.github/workflows/ci.yml`, workflow único desde o
+  lacraia#115) roda o check no job `deploy-apk`,
   depois de coletar e assinar os APKs, sobre `dist/lacraia.apk`
   (`in.twolp.lacraia.app`) e `dist/simbiotyka.apk`
   (`in.twolp.lacraia.simbiotyka`). O job roda também em PR: o vermelho
