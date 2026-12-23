@@ -14,7 +14,6 @@ use tower::ServiceExt;
 
 fn setup_test_context() -> (Database, Arc<PlaybackHub>, axum::Router) {
     let db = Database::open_in_memory().unwrap();
-    db.seed_defaults_if_empty().unwrap();
 
     let cache_dir = tempfile::tempdir().unwrap().path().to_path_buf();
     let (tx, _rx) = broadcast::channel::<WsMessage>(100);
@@ -57,6 +56,7 @@ async fn test_db_clear_queue() {
             cached_path: None,
             genres: None,
             last_played_at: None,
+            mbid: None,
         };
         db.upsert_track(&trk).unwrap();
         db.enqueue_track_with_meta(&trk.id, Some("User"), "cab1")
@@ -86,6 +86,7 @@ async fn test_api_clear_queue_endpoint() {
         cached_path: None,
         genres: None,
         last_played_at: None,
+        mbid: None,
     };
     db.upsert_track(&trk).unwrap();
     db.enqueue_track_with_meta(&trk.id, Some("User"), "cab_clear")
@@ -121,6 +122,7 @@ async fn test_hub_dispatch_queue_clear() {
         cached_path: None,
         genres: None,
         last_played_at: None,
+        mbid: None,
     };
     db.upsert_track(&trk).unwrap();
     db.enqueue_track_with_meta(&trk.id, Some("User"), "default")

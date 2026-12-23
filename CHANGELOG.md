@@ -6,6 +6,20 @@ commits e tickets da Gambi. Não inventar retroativamente.
 
 ## Não lançado
 
+- Resultado de busca é sempre MusicBrainz (ticket #114): a prova
+  (`mbid`) agora é persistida em `tracks` na entrada e o resultado
+  local a devolve gravada — busca offline de faixa cacheada
+  enfileira sem 400, sem depender de anotação online. A busca
+  online é só MusicBrainz; o Last.fm virou apenas fonte de
+  afinidade, e candidato dele só vira faixa depois de validado no
+  MusicBrainz. Candidato sem `mbid` não é persistido nem vira
+  resultado em nenhum caminho (busca, similaridade, autopilot). As
+  seeds foram aposentadas: banco novo nasce vazio. A migração que
+  adiciona a coluna `mbid` apaga, na mesma passagem, a linha e o
+  arquivo de áudio de toda faixa antiga sem prova, com o relatório
+  do que foi apagado gravado no banco (`system_settings`) — fail
+  fast anti-legado, sem revalidação. O portão MusicBrainz da fila
+  não mudou: sem prova, `400 MUSICBRAINZ_REQUIRED`.
 - Identidade de pacote do delivery corrigida (ticket #112): o
   `app_id` da frente `[mobile]` do `.gost/delivery.toml` volta a ser
   `in.twolp.lacraia.app`, idêntico ao `applicationId` do app Android —

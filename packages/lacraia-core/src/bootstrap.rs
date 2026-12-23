@@ -180,10 +180,9 @@ pub async fn start_core(config: CoreConfig) -> CoreResult<CoreHandle> {
     }
 
     let db = Database::open(&config.db_path)?;
-    // A chave fornecida por quem hospeda (standalone) é persistida antes
-    // de qualquer seed, para o seed reutilizá-la em vez de gerar outra.
     db.ensure_master_key_with(config.master_key.as_deref())?;
-    db.seed_defaults_if_empty()?;
+    // Ticket #114: sem seeds — o banco nasce vazio e a primeira
+    // faixa que existe é a primeira que passar pelo MusicBrainz.;
 
     let similarity = Arc::new(CompositeSimilarityEngine::new(
         config.lastfm_key.clone(),

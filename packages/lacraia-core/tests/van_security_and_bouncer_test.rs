@@ -15,7 +15,6 @@ use tower::ServiceExt;
 
 fn setup_test_context() -> (Database, Arc<PlaybackHub>, axum::Router) {
     let db = Database::open_in_memory().unwrap();
-    db.seed_defaults_if_empty().unwrap();
 
     let cache_dir = tempfile::tempdir().unwrap().path().to_path_buf();
     let (tx, _rx) = broadcast::channel::<WsMessage>(100);
@@ -109,6 +108,7 @@ async fn test_bouncer_approval_flow() {
         cached_path: None,
         genres: None,
         last_played_at: None,
+        mbid: None,
     })
     .unwrap();
 

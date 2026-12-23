@@ -164,7 +164,6 @@ async fn test_relay_host_connector_auto_reconnect_and_passenger_queueing() {
 
     // 1. Inicializar banco e hub do som da van
     let db = Database::open_in_memory().unwrap();
-    db.seed_defaults_if_empty().unwrap();
     db.create_cabin("van-furacao", "Van Furacão", "tok_pilot", "pass_key")
         .unwrap();
     db.upsert_track(&TrackRecord {
@@ -175,6 +174,7 @@ async fn test_relay_host_connector_auto_reconnect_and_passenger_queueing() {
         cached_path: None,
         genres: None,
         last_played_at: None,
+        mbid: None,
     })
     .unwrap();
 

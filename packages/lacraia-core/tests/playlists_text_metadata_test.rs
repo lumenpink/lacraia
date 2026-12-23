@@ -13,7 +13,6 @@ use tower::ServiceExt;
 
 fn setup_test_context() -> (Database, axum::Router) {
     let db = Database::open_in_memory().unwrap();
-    db.seed_defaults_if_empty().unwrap();
 
     let cache_dir = tempfile::tempdir().unwrap().path().to_path_buf();
     let (tx, _rx) = broadcast::channel::<WsMessage>(100);
@@ -94,6 +93,7 @@ async fn test_save_queue_and_load_playlist() {
         cached_path: None,
         genres: None,
         last_played_at: None,
+        mbid: None,
     };
     let trk2 = TrackRecord {
         id: "trk_pl_2".into(),
@@ -103,6 +103,7 @@ async fn test_save_queue_and_load_playlist() {
         cached_path: None,
         genres: None,
         last_played_at: None,
+        mbid: None,
     };
     db.upsert_track(&trk1).unwrap();
     db.upsert_track(&trk2).unwrap();

@@ -1,6 +1,6 @@
 use crate::db::{Database, QueueEntry, QueueState, TrackRecord};
 use crate::resolver::{MediaResolver, ResolverError};
-use crate::similarity::{CompositeSimilarityEngine, SimilarityEngine};
+use crate::similarity::{proven_mbid, CompositeSimilarityEngine, SimilarityEngine};
 use crate::ws::PlaybackHub;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -270,7 +270,7 @@ impl QueueDaemon {
             cabin_id, upcoming_count, self.remote_window, target_queue_duration_sec, seeds.len()
         );
 
-        let mut candidates_to_add: Vec<(String, String, String, u64)> = Vec::new();
+        let mut candidates_to_add: Vec<(String, String, String, u64, Option<String>)> = Vec::new();
         let mut added_duration_sec: u64 = 0;
 
         // Query multi-seed similarity engine
@@ -285,7 +285,7 @@ impl QueueDaemon {
                     && !candidates_to_add.iter().any(|(id, ..)| id == &c.id)
                 {
                     let dur = c.duration_sec.unwrap_or(210);
-                    candidates_to_add.push((c.id, c.artist, c.title, dur));
+                    candidates_to_add.push((c.id, c.artist, c.title, dur, c.mbid));
                     added_duration_sec += dur;
                     if is_temporal {
                         if added_duration_sec >= deficit_sec {
@@ -321,7 +321,8 @@ impl QueueDaemon {
             {
                 for r in local_recs {
                     if !candidates_to_add.iter().any(|(id, ..)| id == &r.id) {
-                        candidates_to_add.push((r.id, r.artist, r.title, r.duration_sec));
+                        let mbid = proven_mbid(&r.id, r.mbid.as_deref());
+                        candidates_to_add.push((r.id, r.artist, r.title, r.duration_sec, mbid));
                         added_duration_sec += r.duration_sec;
                         if is_temporal {
                             if added_duration_sec >= deficit_sec {
@@ -335,7 +336,16 @@ impl QueueDaemon {
             }
         }
         let mut enqueued = 0;
-        for (id, artist, title, dur) in candidates_to_add {
+        for (id, artist, title, dur, mbid) in candidates_to_add {
+            // Ticket #114: autopilot só enfileira faixa provada —
+            // candidato sem `mbid` é descartado, nunca persistido.
+            let Some(mbid) = mbid else {
+                warn!(
+                    "Autopilot: dropping unproven candidate {} (no MusicBrainz mbid)",
+                    id
+                );
+                continue;
+            };
             let record = TrackRecord {
                 id: id.clone(),
                 artist,
@@ -344,6 +354,7 @@ impl QueueDaemon {
                 cached_path: None,
                 genres: None,
                 last_played_at: None,
+                mbid: Some(mbid),
             };
             let _ = self.db.upsert_track(&record);
             if self
@@ -470,7 +481,7 @@ impl QueueDaemon {
             cabin_id, upcoming_count, target_ahead, seed_artist, seed_title, deficit
         );
 
-        let mut candidates_to_add: Vec<(String, String, String, u64)> = Vec::new();
+        let mut candidates_to_add: Vec<(String, String, String, u64, Option<String>)> = Vec::new();
 
         if let Ok(sim_results) = self
             .similarity
@@ -486,6 +497,7 @@ impl QueueDaemon {
                         c.artist,
                         c.title,
                         c.duration_sec.unwrap_or(210),
+                        c.mbid,
                     ));
                     if candidates_to_add.len() >= deficit {
                         break;
@@ -506,7 +518,8 @@ impl QueueDaemon {
             ) {
                 for r in local_recs {
                     if !candidates_to_add.iter().any(|(id, ..)| id == &r.id) {
-                        candidates_to_add.push((r.id, r.artist, r.title, r.duration_sec));
+                        let mbid = proven_mbid(&r.id, r.mbid.as_deref());
+                        candidates_to_add.push((r.id, r.artist, r.title, r.duration_sec, mbid));
                         if candidates_to_add.len() >= deficit {
                             break;
                         }
@@ -516,7 +529,16 @@ impl QueueDaemon {
         }
 
         let mut enqueued = 0;
-        for (id, artist, title, dur) in candidates_to_add {
+        for (id, artist, title, dur, mbid) in candidates_to_add {
+            // Ticket #114: autopilot só enfileira faixa provada —
+            // candidato sem `mbid` é descartado, nunca persistido.
+            let Some(mbid) = mbid else {
+                warn!(
+                    "Autopilot: dropping unproven candidate {} (no MusicBrainz mbid)",
+                    id
+                );
+                continue;
+            };
             let record = TrackRecord {
                 id: id.clone(),
                 artist,
@@ -525,6 +547,7 @@ impl QueueDaemon {
                 cached_path: None,
                 genres: None,
                 last_played_at: None,
+                mbid: Some(mbid),
             };
             let _ = self.db.upsert_track(&record);
             if self
@@ -642,6 +665,7 @@ mod tests {
             cached_path: None,
             genres: None,
             last_played_at: None,
+            mbid: None,
         };
 
         let dummy_entry = |id: i64, state: QueueState| QueueEntry {
@@ -703,6 +727,7 @@ mod tests {
             cached_path: Some("/cache/file.opus".into()),
             genres: None,
             last_played_at: None,
+            mbid: None,
         };
 
         let dummy_entry = |id: i64, state: QueueState| QueueEntry {
@@ -735,6 +760,7 @@ mod tests {
             cached_path: None,
             genres: None,
             last_played_at: None,
+            mbid: None,
         };
 
         let dummy_entry = |id: i64, state: QueueState| QueueEntry {
@@ -790,6 +816,7 @@ mod tests {
             cached_path: Some("/cache/vai_lacraia.opus".into()),
             genres: Some("funk".into()),
             last_played_at: None,
+            mbid: Some("5b719463-e578-43bb-a320-c75c8d002f23".into()),
         };
         db.upsert_track(&seed).unwrap();
         for i in 1..=15 {
@@ -801,6 +828,7 @@ mod tests {
                 cached_path: None,
                 genres: Some("funk".into()),
                 last_played_at: None,
+                mbid: Some("5b719463-e578-43bb-a320-c75c8d002f23".into()),
             };
             db.upsert_track(&trk).unwrap();
             db.insert_edge(
@@ -893,6 +921,7 @@ mod tests {
             cached_path: None,
             genres: Some("punk".into()),
             last_played_at: None,
+            mbid: Some("5b719463-e578-43bb-a320-c75c8d002f23".into()),
         };
 
         let dummy_entry = |id: i64, state: QueueState| QueueEntry {
@@ -935,6 +964,7 @@ mod tests {
             cached_path: Some("/cache/test_seed.opus".into()),
             genres: Some("punk".into()),
             last_played_at: None,
+            mbid: Some("5b719463-e578-43bb-a320-c75c8d002f23".into()),
         };
         db.upsert_track(&seed).unwrap();
         for i in 1..=25 {
@@ -946,6 +976,7 @@ mod tests {
                 cached_path: None,
                 genres: Some("punk".into()),
                 last_played_at: None,
+                mbid: Some("5b719463-e578-43bb-a320-c75c8d002f23".into()),
             };
             db.upsert_track(&trk).unwrap();
             db.insert_edge(
@@ -1061,6 +1092,7 @@ mod tests {
             cached_path: Some(fake_file.to_str().unwrap().into()),
             genres: None,
             last_played_at: None,
+            mbid: None,
         };
         db.upsert_track(&trk_a_playing).unwrap();
         db.enqueue_track_with_meta("trk:a_playing", Some("PILOTO"), "cabin_a")
@@ -1076,6 +1108,7 @@ mod tests {
                 cached_path: Some(fake_file.to_str().unwrap().into()),
                 genres: None,
                 last_played_at: None,
+                mbid: None,
             };
             db.upsert_track(&trk).unwrap();
             db.enqueue_track_with_meta(&trk.id, Some("AUTOPILOT"), "cabin_a")
@@ -1093,6 +1126,7 @@ mod tests {
             cached_path: Some(fake_file.to_str().unwrap().into()),
             genres: None,
             last_played_at: None,
+            mbid: None,
         };
         db.upsert_track(&trk_b_playing).unwrap();
         db.enqueue_track_with_meta("trk:b_playing", Some("PILOTO"), "cabin_b")
@@ -1108,6 +1142,7 @@ mod tests {
                 cached_path: None,
                 genres: None,
                 last_played_at: None,
+                mbid: None,
             };
             db.upsert_track(&trk).unwrap();
             db.enqueue_track_with_meta(&trk.id, Some("AUTOPILOT"), "cabin_b")

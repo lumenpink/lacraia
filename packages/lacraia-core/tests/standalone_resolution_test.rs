@@ -20,7 +20,20 @@ use tower::ServiceExt;
 fn setup_test_context(seeded: bool) -> (Database, axum::Router) {
     let db = Database::open_in_memory().unwrap();
     if seeded {
-        db.seed_defaults_if_empty().unwrap();
+        // Ticket #114: não há mais seeds. A "seed" deste contrato é
+        // uma fixture explícita e provada (com `mbid`), como uma
+        // faixa que entrou pelo MusicBrainz e ficou no cache.
+        db.upsert_track(&lacraia_core::TrackRecord {
+            id: "mc serginho:vai lacraia".into(),
+            artist: "MC Serginho".into(),
+            title: "Vai Lacraia".into(),
+            duration_sec: 240,
+            cached_path: None,
+            genres: Some("funk carioca".into()),
+            last_played_at: None,
+            mbid: Some("11111111-1111-4111-8111-111111111111".into()),
+        })
+        .unwrap();
     }
 
     let cache_dir = tempfile::tempdir().unwrap().path().to_path_buf();
@@ -152,8 +165,8 @@ fn test_cockpit_consumes_mbid_and_surfaces_errors() {
     );
 }
 
-/// A busca devolve o que o banco tem: com a seed presente, o
-/// resultado contém a faixa local (mata o mutante que trocava o
+/// A busca devolve o que o banco tem: com a faixa local provada
+/// presente, o resultado a contém (mata o mutante que trocava o
 /// corpo de `handle_search` por uma lista vazia constante).
 #[tokio::test]
 async fn test_search_returns_seeded_local_track() {

@@ -20,6 +20,27 @@ pub enum SimilarityError {
     Provider(String),
 }
 
+/// Prova MusicBrainz efetiva de uma faixa local (ticket #114): o
+/// `mbid` gravado em `tracks` quando existe; senão, o próprio `id`
+/// quando ele já é um identificador validado (`mb:<uuid>`,
+/// `musicbrainz:<uuid>` ou UUID puro) — nesse caso o `mbid` é o
+/// UUID embutido no id. Sem nenhum dos dois, não há prova: `None`.
+pub fn proven_mbid(id: &str, stored: Option<&str>) -> Option<String> {
+    if let Some(m) = stored.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        return Some(m.to_string());
+    }
+    let clean = id.trim();
+    let suffix = clean
+        .strip_prefix("mb:")
+        .or_else(|| clean.strip_prefix("musicbrainz:"))
+        .unwrap_or(clean);
+    if uuid::Uuid::parse_str(suffix).is_ok() {
+        Some(suffix.to_string())
+    } else {
+        None
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SimilarityCandidate {
     pub id: String,
@@ -332,6 +353,38 @@ impl Default for MetaBrainzProvider {
     }
 }
 
+impl MetaBrainzProvider {
+    /// Confirma no MusicBrainz que a gravação `mbid` existe
+    /// (lookup `GET /ws/2/recording/<mbid>`). É a validação que um
+    /// candidato de afinidade (Last.fm) precisa passar antes de
+    /// virar resultado (ticket #114).
+    pub async fn recording_exists(&self, mbid: &str) -> bool {
+        let url = format!("{}/{}", self.url.trim_end_matches('/'), mbid);
+        match self.client.get(&url).query(&[("fmt", "json")]).send().await {
+            Ok(resp) => resp.status().is_success(),
+            Err(_) => false,
+        }
+    }
+
+    /// Procura no MusicBrainz a gravação de (artista, título) e
+    /// devolve o `mbid` do casamento exato (normalizado, sem
+    /// acentos/caixa). Sem casamento exato, `None` — nada de
+    /// adotar a gravação errada como prova.
+    pub async fn lookup_mbid(&self, artist: &str, title: &str) -> Option<String> {
+        let query = format!("{} {}", artist, title);
+        let results = self.search_tracks(&query, 5).await.ok()?;
+        let want_artist = crate::db::strip_accents(&artist.to_lowercase());
+        let want_title = crate::db::strip_accents(&title.to_lowercase());
+        results
+            .into_iter()
+            .find(|c| {
+                crate::db::strip_accents(&c.artist.to_lowercase()) == want_artist
+                    && crate::db::strip_accents(&c.title.to_lowercase()) == want_title
+            })?
+            .mbid
+    }
+}
+
 #[derive(Deserialize)]
 struct MusicBrainzSearchResponse {
     recordings: Option<Vec<MbRecording>>,
@@ -448,9 +501,19 @@ impl CompositeSimilarityEngine {
         }
     }
 
-    /// Automatically indexes discovered similarity candidates and edges into SQLite
+    /// Automatically indexes discovered similarity candidates and edges into SQLite.
+    ///
+    /// Ticket #114: candidato sem `mbid` **não é persistido** — nem
+    /// a faixa, nem a aresta. A prova é gravada junto, na entrada.
     pub fn persist_candidates(&self, seed_id: &str, candidates: &[SimilarityCandidate]) {
         for c in candidates {
+            let Some(mbid) = c.mbid.as_deref().filter(|m| !m.trim().is_empty()) else {
+                warn!(
+                    "Skipping unproven candidate {} (provider {}): no MusicBrainz mbid",
+                    c.id, c.provider
+                );
+                continue;
+            };
             let record = TrackRecord {
                 id: c.id.clone(),
                 artist: c.artist.clone(),
@@ -459,6 +522,7 @@ impl CompositeSimilarityEngine {
                 cached_path: None,
                 genres: None,
                 last_played_at: None,
+                mbid: Some(mbid.to_string()),
             };
 
             if let Err(e) = self.db.upsert_track(&record) {
@@ -474,24 +538,49 @@ impl CompositeSimilarityEngine {
         }
     }
 
-    /// Performs online search via Last.fm and/or MetaBrainz, persisting all candidates
+    /// Valida candidatos de afinidade (Last.fm) no MusicBrainz
+    /// (ticket #114): com `mbid`, confirma a gravação no MB; sem
+    /// `mbid`, procura o casamento exato artista+título no MB e
+    /// adota o `mbid` dele. Quem não valida é descartado — não
+    /// vira resultado, não persiste, não entra na fila.
+    pub async fn validate_affinity_candidates(
+        &self,
+        candidates: Vec<SimilarityCandidate>,
+    ) -> Vec<SimilarityCandidate> {
+        let mut validated = Vec::new();
+        for mut c in candidates {
+            let ok = match c.mbid.as_deref().filter(|m| !m.trim().is_empty()) {
+                Some(mbid) => self.metabrainz.recording_exists(mbid).await,
+                None => match self.metabrainz.lookup_mbid(&c.artist, &c.title).await {
+                    Some(found) => {
+                        c.mbid = Some(found);
+                        true
+                    }
+                    None => false,
+                },
+            };
+            if ok {
+                validated.push(c);
+            } else {
+                warn!(
+                    "Dropping affinity candidate {} by {}: not validated at MusicBrainz",
+                    c.id, c.provider
+                );
+            }
+        }
+        validated
+    }
+
+    /// Performs online search. Ticket #114: busca é **só
+    /// MusicBrainz** — o Last.fm nunca é fonte de resultado de
+    /// busca (ele é fonte de afinidade em `find_similar`, com
+    /// validação). Os candidatos retornados são persistidos já
+    /// com o `mbid`.
     pub async fn search_tracks(
         &self,
         query: &str,
         limit: usize,
     ) -> Result<Vec<SimilarityCandidate>, SimilarityError> {
-        // 1. Try Last.fm if configured
-        if let Some(ref lfm) = self.lastfm {
-            match lfm.search_tracks(query, limit).await {
-                Ok(results) if !results.is_empty() => {
-                    self.persist_search_candidates(&results);
-                    return Ok(results);
-                }
-                _ => {}
-            }
-        }
-
-        // 2. Try MetaBrainz (Open Data, no key required)
         match self.metabrainz.search_tracks(query, limit).await {
             Ok(results) if !results.is_empty() => {
                 self.persist_search_candidates(&results);
@@ -508,6 +597,13 @@ impl CompositeSimilarityEngine {
 
     pub fn persist_search_candidates(&self, candidates: &[SimilarityCandidate]) {
         for c in candidates {
+            let Some(mbid) = c.mbid.as_deref().filter(|m| !m.trim().is_empty()) else {
+                warn!(
+                    "Skipping unproven search candidate {} (provider {}): no MusicBrainz mbid",
+                    c.id, c.provider
+                );
+                continue;
+            };
             let record = TrackRecord {
                 id: c.id.clone(),
                 artist: c.artist.clone(),
@@ -516,6 +612,7 @@ impl CompositeSimilarityEngine {
                 cached_path: None,
                 genres: Some("jukebox".to_string()),
                 last_played_at: None,
+                mbid: Some(mbid.to_string()),
             };
             if let Err(e) = self.db.upsert_track(&record) {
                 warn!("Failed to persist search candidate {}: {}", c.id, e);
@@ -591,6 +688,11 @@ impl CompositeSimilarityEngine {
                     && !seed_filter.contains(&r.title.to_lowercase())
                     && !seed_filter.contains(&norm_title)
                 {
+                    // Ticket #114: recomendação local só vira
+                    // candidato com a prova gravada (ou a do id).
+                    let Some(mbid) = proven_mbid(&r.id, r.mbid.as_deref()) else {
+                        continue;
+                    };
                     let score = 0.95 - (idx as f64 * 0.05).min(0.5);
                     let entry = candidate_map.entry(r.id.clone()).or_insert_with(|| {
                         (
@@ -599,7 +701,7 @@ impl CompositeSimilarityEngine {
                                 artist: r.artist,
                                 title: r.title,
                                 match_score: score,
-                                mbid: None,
+                                mbid: Some(mbid),
                                 provider: "local_multi_seed".to_string(),
                                 duration_sec: Some(r.duration_sec),
                             },
@@ -646,26 +748,43 @@ impl SimilarityEngine for CompositeSimilarityEngine {
     ) -> Result<Vec<SimilarityCandidate>, SimilarityError> {
         let seed_id = format!("{}:{}", artist.to_lowercase(), track.to_lowercase());
 
-        // Ensure seed track itself exists in local DB
-        let seed_record = TrackRecord {
-            id: seed_id.clone(),
-            artist: artist.to_string(),
-            title: track.to_string(),
-            duration_sec: 210,
-            cached_path: None,
-            genres: None,
-            last_played_at: None,
-        };
-        let _ = self.db.upsert_track(&seed_record);
+        // Ticket #114: a seed só é (re)gravada se já existir no
+        // banco — criar linha nova aqui fabricaria uma faixa sem
+        // prova MusicBrainz. Seed desconhecida segue consultável
+        // online; as arestas dela só persistem quando ela própria
+        // já passou pelo MB e entrou no cache.
+        let seed_known = self.db.get_track(&seed_id).ok().flatten().is_some();
+        if seed_known {
+            let seed_record = TrackRecord {
+                id: seed_id.clone(),
+                artist: artist.to_string(),
+                title: track.to_string(),
+                duration_sec: 210,
+                cached_path: None,
+                genres: None,
+                last_played_at: None,
+                mbid: None,
+            };
+            let _ = self.db.upsert_track(&seed_record);
+        }
 
         if !self.offline {
-            // 1. Try Last.fm if configured
+            // 1. Try Last.fm if configured — afinidade apenas:
+            // todo candidato é validado no MusicBrainz antes de
+            // virar resultado (ticket #114).
             if let Some(ref lfm) = self.lastfm {
                 match lfm.find_similar(artist, track, limit).await {
                     Ok(results) if !results.is_empty() => {
-                        info!("Obtained {} similar tracks from Last.fm", results.len());
-                        self.persist_candidates(&seed_id, &results);
-                        return Ok(results);
+                        let validated = self.validate_affinity_candidates(results).await;
+                        if !validated.is_empty() {
+                            info!(
+                                "Obtained {} similar tracks from Last.fm validated at MusicBrainz",
+                                validated.len()
+                            );
+                            self.persist_candidates(&seed_id, &validated);
+                            return Ok(validated);
+                        }
+                        warn!("Last.fm returned no MusicBrainz-validated candidates, attempting fallback");
                     }
                     Ok(_) => {
                         warn!("Last.fm returned empty results, attempting fallback");
@@ -702,19 +821,27 @@ impl SimilarityEngine for CompositeSimilarityEngine {
         );
         let local_matches = self.db.get_similar_tracks(&seed_id, false, limit)?;
         if !local_matches.is_empty() {
-            let candidates = local_matches
+            // Ticket #114: candidato local carrega a prova gravada
+            // (ou a embutida no próprio id); sem prova, não é
+            // candidato.
+            let candidates: Vec<SimilarityCandidate> = local_matches
                 .into_iter()
-                .map(|(t, weight)| SimilarityCandidate {
-                    id: t.id,
-                    artist: t.artist,
-                    title: t.title,
-                    match_score: weight,
-                    mbid: None,
-                    provider: "local_sqlite".to_string(),
-                    duration_sec: Some(t.duration_sec),
+                .filter_map(|(t, weight)| {
+                    let mbid = proven_mbid(&t.id, t.mbid.as_deref())?;
+                    Some(SimilarityCandidate {
+                        id: t.id,
+                        artist: t.artist,
+                        title: t.title,
+                        match_score: weight,
+                        mbid: Some(mbid),
+                        provider: "local_sqlite".to_string(),
+                        duration_sec: Some(t.duration_sec),
+                    })
                 })
                 .collect();
-            return Ok(candidates);
+            if !candidates.is_empty() {
+                return Ok(candidates);
+            }
         }
 
         Err(SimilarityError::NoResults)
@@ -751,6 +878,7 @@ mod tests {
             cached_path: Some("/cache/disorder.opus".into()),
             genres: Some("post-punk".into()),
             last_played_at: None,
+            mbid: None,
         };
 
         let sim = TrackRecord {
@@ -761,6 +889,7 @@ mod tests {
             cached_path: Some("/cache/ceremony.opus".into()),
             genres: Some("post-punk".into()),
             last_played_at: None,
+            mbid: None,
         };
 
         db.upsert_track(&seed).unwrap();
@@ -798,6 +927,7 @@ mod tests {
             cached_path: None,
             genres: Some("funk".into()),
             last_played_at: None,
+            mbid: Some("5b719463-e578-43bb-a320-c75c8d002f23".into()),
         };
         let s2 = TrackRecord {
             id: "tigrao:cerol".into(),
@@ -807,6 +937,7 @@ mod tests {
             cached_path: None,
             genres: Some("funk".into()),
             last_played_at: None,
+            mbid: Some("5b719463-e578-43bb-a320-c75c8d002f23".into()),
         };
         let rec1 = TrackRecord {
             id: "valesca:beijinho".into(),
@@ -816,6 +947,7 @@ mod tests {
             cached_path: None,
             genres: Some("funk".into()),
             last_played_at: None,
+            mbid: Some("5b719463-e578-43bb-a320-c75c8d002f23".into()),
         };
 
         db.upsert_track(&s1).unwrap();
@@ -848,6 +980,115 @@ mod tests {
         assert!(
             results.iter().any(|c| c.title == "Beijinho no Ombro"),
             "Candidates must include Beijinho no Ombro"
+        );
+    }
+}
+
+#[cfg(test)]
+mod mbid_contract_tests {
+    use super::*;
+
+    const MBID: &str = "5b719463-e578-43bb-a320-c75c8d002f23";
+
+    fn candidate(id: &str, mbid: Option<&str>, provider: &str) -> SimilarityCandidate {
+        SimilarityCandidate {
+            id: id.into(),
+            artist: "Artista Prova".into(),
+            title: "Faixa Prova".into(),
+            match_score: 0.9,
+            mbid: mbid.map(|m| m.to_string()),
+            provider: provider.into(),
+            duration_sec: Some(200),
+        }
+    }
+
+    /// Ticket #114, aceite 2: candidato sem `mbid` (fixture Last.fm
+    /// ou fallback local) não é persistido em `tracks` — nem pela
+    /// persistência de busca, nem pela de similaridade (nem a aresta).
+    #[test]
+    fn persist_paths_skip_unproven_candidates() {
+        let db = Database::open_in_memory().unwrap();
+        let engine = CompositeSimilarityEngine::new_offline(db.clone());
+
+        engine.persist_search_candidates(&[
+            candidate("artista:provada", Some(MBID), "metabrainz"),
+            candidate("artista:sem prova", None, "lastfm"),
+        ]);
+        let proven = db.get_track("artista:provada").unwrap();
+        assert!(proven.is_some(), "candidato provado persiste");
+        assert_eq!(proven.unwrap().mbid.as_deref(), Some(MBID));
+        assert!(
+            db.get_track("artista:sem prova").unwrap().is_none(),
+            "candidato sem mbid não pode ser persistido"
+        );
+
+        engine.persist_candidates(
+            "artista:provada",
+            &[
+                candidate("artista:afinidade provada", Some(MBID), "lastfm"),
+                candidate("artista:afinidade sem prova", None, "lastfm"),
+            ],
+        );
+        assert!(db.get_track("artista:afinidade provada").unwrap().is_some());
+        assert!(
+            db.get_track("artista:afinidade sem prova")
+                .unwrap()
+                .is_none(),
+            "afinidade sem validação no MB não pode ser persistida"
+        );
+        let edges = db.get_similar_tracks("artista:provada", false, 10).unwrap();
+        assert!(
+            edges.iter().all(|(t, _)| t.mbid.is_some()),
+            "aresta só existe para candidato provado"
+        );
+    }
+
+    /// Ticket #114: o fallback local (offline) devolve o candidato
+    /// com o `mbid` **gravado** na faixa — é isso que faz a busca
+    /// offline de faixa cacheada enfileirar sem depender de rede.
+    #[tokio::test]
+    async fn local_fallback_candidates_carry_stored_mbid() {
+        let db = Database::open_in_memory().unwrap();
+        let seed = TrackRecord {
+            id: "joy division:disorder".into(),
+            artist: "Joy Division".into(),
+            title: "Disorder".into(),
+            duration_sec: 212,
+            cached_path: Some("/cache/disorder.webm".into()),
+            genres: Some("post-punk".into()),
+            last_played_at: None,
+            mbid: Some(MBID.into()),
+        };
+        let sim = TrackRecord {
+            id: "new order:ceremony".into(),
+            artist: "New Order".into(),
+            title: "Ceremony".into(),
+            duration_sec: 265,
+            cached_path: Some("/cache/ceremony.webm".into()),
+            genres: Some("post-punk".into()),
+            last_played_at: None,
+            mbid: Some("6b719463-e578-43bb-a320-c75c8d002f23".into()),
+        };
+        db.upsert_track(&seed).unwrap();
+        db.upsert_track(&sim).unwrap();
+        db.insert_edge(
+            "joy division:disorder",
+            "new order:ceremony",
+            0.94,
+            "lastfm",
+        )
+        .unwrap();
+
+        let engine = CompositeSimilarityEngine::new_offline(db);
+        let results = engine
+            .find_similar("Joy Division", "Disorder", 5)
+            .await
+            .unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(
+            results[0].mbid.as_deref(),
+            Some("6b719463-e578-43bb-a320-c75c8d002f23"),
+            "candidato local deve carregar o mbid gravado"
         );
     }
 }

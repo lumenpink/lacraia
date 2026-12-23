@@ -103,10 +103,11 @@ LIMIT ?2;
 1. **`LastFmProvider`:** Queries the Last.fm `track.getsimilar` API using the configured `LASTFM_API_KEY`. Extracts track names, artist names, `match` floating-point scores (0.0 - 1.0), and canonical `mbid` values.
 2. **`MetaBrainzProvider`:** Queries the open MusicBrainz API (`https://musicbrainz.org/ws/2/recording`) without requiring proprietary keys, identifying recording IDs and relevance scores.
 3. **`CompositeSimilarityEngine`:**
-   * Tries Last.fm first when credentials are provided.
-   * Seamlessly falls back to MetaBrainz/ListenBrainz when Last.fm is unavailable or rate-limited.
-    * **Auto-indexing:** Every candidate returned from online sources is immediately upserted into SQLite (`tracks`) and wired into `similarity_edges` with its weight.
-    * **100% Offline Mode:** When the host server has no external internet connectivity, the engine queries the local SQLite similarity graph directly.
+   * **Search (`search_tracks`) is MusicBrainz-only** (see §5.2): the Last.fm provider is never a search source.
+   * **Similarity (`find_similar`)** may consult Last.fm first when credentials are provided, but every Last.fm candidate is **validated against MusicBrainz** before it becomes a result (see §5.2); unvalidated candidates are dropped, never persisted.
+   * Falls back to MetaBrainz/ListenBrainz when Last.fm is unavailable, rate-limited, or yields no validated candidate.
+    * **Auto-indexing:** Every **validated** candidate returned from online sources is immediately upserted into SQLite (`tracks`, with its `mbid` — see §5.2) and wired into `similarity_edges` with its weight.
+    * **100% Offline Mode:** When the host server has no external internet connectivity, the engine queries the local SQLite similarity graph directly; local candidates carry the `mbid` stored in `tracks`.
 
 > 📡 **[ TRANSMISSÃO DE CABINE ]**  
 > A auto-indexação contínua transforma cada consulta online em um novo nó permanente no banco local. Com o tempo, a máquina aprende a discografia do motorista e opera em total autonomia fora do alcance de antenas 4G/5G.
@@ -141,11 +142,22 @@ LIMIT ?2;
 
 A regra do ticket #70 continua: só entra na fila faixa validada pelo MusicBrainz. O contrato de como a validação viaja da busca até a fila é:
 
-* `GET /api/search` devolve, por resultado, o campo explícito **`mbid`** quando o provedor online (MusicBrainz ou Last.fm) forneceu o identificador da gravação. Resultado local já cacheado dispensa o `mbid` (o cockpit e o core aceitam faixa com cache).
-* O gate é consumido nos dois lados a partir desse campo: o cockpit aceita o candidato se `id` for `mb:`/`musicbrainz:`/UUID **ou** se `mbid` for um UUID válido **ou** se a faixa estiver cacheada; o `POST /api/queue` aceita `trackId` validado, faixa registrada com id validado, ou o campo **`mbid`** do payload com UUID válido. Sem nenhuma das provas, a recusa é `400 MUSICBRAINZ_REQUIRED` — e o cockpit mostra o motivo, nunca silêncio.
+* `GET /api/search` devolve, por resultado, o campo explícito **`mbid`** — sempre (ver §5.2): resultado online traz o `mbid` do MusicBrainz; resultado local traz o `mbid` **gravado em `tracks`** quando a faixa entrou no cache. Resultado sem `mbid` não existe.
+* O gate é consumido nos dois lados a partir desse campo: o cockpit aceita o candidato se `id` for `mb:`/`musicbrainz:`/UUID **ou** se `mbid` for um UUID válido **ou** se a faixa estiver cacheada; o `POST /api/queue` aceita `trackId` validado, faixa registrada com id validado **ou com `mbid` gravado válido**, ou o campo **`mbid`** do payload com UUID válido. Sem nenhuma das provas, a recusa é `400 MUSICBRAINZ_REQUIRED` — e o cockpit mostra o motivo, nunca silêncio.
 * A busca **não inventa faixa**: sem resultado local e sem resultado online, `GET /api/search` devolve lista vazia e o cockpit exibe o estado "nenhuma música encontrada". Não existe resultado sintético enfileirável.
 * Erro de resolução é visível: `GET /api/resolve` devolve o erro do tier que falhou e o cockpit o exibe em toast; na fila, faixa que falhou aparece com pill própria `❌ FAILED`, distinta de `⏳ PENDING`.
 * No Android, a ponte JNI inicializa o `tracing` para o **logcat** (tag `lacraia`) e o oxipipe grava seu `rustypipe_cache.json` no `storage_dir` dentro do `filesDir` do app — nunca no diretório de trabalho do processo.
+
+### 5.2 Princípio: resultado de busca é sempre MusicBrainz (ticket #114)
+
+Princípio fixado pela Lumen (2026-12-21): **todo resultado de busca é MusicBrainz** — ou vem da interface do MusicBrainz, ou vem do cache local/servidor; e para estar no cache a faixa já passou pelo MusicBrainz, portanto é pré-validada. Não existe resultado sem prova. O desenho que sustenta o princípio:
+
+* **A prova é persistida.** `tracks.mbid` guarda o identificador da gravação no MusicBrainz. Toda escrita de candidato grava o `mbid` junto, na entrada (`persist_candidates`/`persist_search_candidates` descartam candidato sem `mbid`); um `upsert` posterior sem `mbid` nunca apaga a prova já gravada (`COALESCE`). Resultado local devolve o `mbid` gravado, sem depender de o provedor online retornar a mesma faixa na mesma consulta — busca offline de faixa cacheada enfileira sem `400`.
+* **Busca é MusicBrainz + cache.** `CompositeSimilarityEngine::search_tracks` consulta só o MusicBrainz; o Last.fm **não** é fonte de busca.
+* **Last.fm é só afinidade validada.** Em `find_similar`, candidato do Last.fm só vira resultado depois de validado no MusicBrainz (confirmação da gravação pelo `mbid`, ou casamento artista+título na busca do MB que fornece o `mbid`). Sem validação, o candidato não é devolvido, não é persistido e não entra na fila. Fallbacks locais (grafo SQLite, recomendações) devolvem o `mbid` gravado da faixa; faixa sem `mbid` gravado não vira candidato.
+* **Sem seeds.** Não há catálogo inicial embutido: `seed_defaults_if_empty` foi aposentado (decisão do grill, 2026-12-22). Banco vazio nasce com busca local vazia e honesta — a primeira faixa que existe é a primeira que passar pelo MusicBrainz.
+* **Legado sem prova é frito na migração (fail fast, GOST §2.3).** A migração que adiciona a coluna `tracks.mbid` apaga, na mesma passagem, a linha e o arquivo de áudio de toda faixa sem `mbid` — sem revalidação preguiçosa, sem varredura posterior, sem biblioteca fantasma invisível no disco. A exclusão é **ruidosa, nunca silenciosa**: cada item fritado (artista, título, tamanho) é logado e o relatório da migração fica gravado em `system_settings` (`mbid_migration_purge_v1`) e vai para o laudo do ticket.
+* **O portão não afrouxa.** Sem prova MusicBrainz (`mbid` válido no payload, no id, ou gravado na faixa registrada), `POST /api/queue` continua recusando com `400 MUSICBRAINZ_REQUIRED`.
 
 ---
 
@@ -283,10 +295,12 @@ To validate real-world cockpit operation and browser-daemon interoperability wit
      root. Repeated runs leave the checkout clean.
    * The MusicBrainz edge is a local fixture server
      (`tests/e2e/fixture_musicbrainz.js`) serving deterministic recording
-     responses for the seeded catalog; the daemon is pointed at it via
+     responses for the fixture catalog; the daemon is pointed at it via
      `LACRAIA_MUSICBRAINZ_URL`. Fixture recordings carry fixed `mbid`s, so
-     the search → queue MusicBrainz gate (ticket #102) is exercised with
-     real proof values.
+     the search → queue MusicBrainz gate (tickets #102/#114) is exercised
+     with real proof values. There are no database seeds (ticket #114):
+     every track in a scenario entered through the fixture MusicBrainz
+     edge and was persisted with its `mbid`.
    * The resolution edge is the resolver's own local cache (Tier 0): a
      generated fixture audio file is placed in the run's cache dir under
      the track's cache stem, so resolve → cache → playback runs end-to-end

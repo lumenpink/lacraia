@@ -6,7 +6,9 @@ hermética por desenho (ticket #103; arquitetura em
 
 - **MusicBrainz** é um servidor fixture local (`fixtures.js`), em
   porta efêmera, apontado ao daemon por `LACRAIA_MUSICBRAINZ_URL`.
-  O catálogo fixture espelha as 11 seeds do core, com mbids fixos.
+  O catálogo fixture traz gravações fixas com mbids fixos (desde o
+  ticket #114 o core não tem seeds: toda faixa da suíte entra pela
+  borda MusicBrainz fixture e é persistida com a prova).
 - **Áudio** é fixture de verdade (WebM/Opus de 3 s por faixa),
   gravado no cache da execução: tocar resolve pela Tier 0, sem
   YouTube e sem `yt-dlp`.
