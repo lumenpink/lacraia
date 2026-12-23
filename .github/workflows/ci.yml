@@ -1,20 +1,22 @@
-# Espelho de checks pro GitHub Actions.
+# CI/CD da La Craia — workflow único e canônico (lacraia#115).
 # Contrato: docs/ci-e-espelho-github.md
-# Canonico (forja de casa): .forgejo/workflows/ci.yml — este arquivo
-# espelha SOMENTE o job de checks (`test`) de la, na mesma imagem
-# hermetica publicada no GHCR. Os jobs de entrega da La Craia (Banca,
-# APK, site, conteiner) nao rodam aqui: dependem de credencial interna
-# da fabrica e continuam exclusivos do workflow canonico.
-# Sem segredos neste arquivo: as dependencias internas resolvem por
-# leitura anonima do registro gambi, e a dep git oxipipe e publica.
-name: "CI (checks)"
+#
+# Desde a migração completa, TODA a esteira (checks, builds,
+# publicação e notify) roda no GitHub Actions, neste arquivo. A
+# Gambi segue canônica pra tickets, PRs e merge, mas nenhum workflow
+# roda no runner local: o workflow da forja foi removido (#107,
+# absorvido pelo #115). Casa só entrega: quem despacha e entrega é o
+# Gossnab/Kombinat, a partir do notify ci_ready (OIDC, sem segredo).
+# Cada job carrega a guarda de server_url pra não executar se outra
+# forja ler este arquivo.
+name: "CI/CD & Delivery"
 
 on:
   push:
+    branches:
+      - "**"
     tags:
       - 'v*'
-    branches:
-      - main
   pull_request:
     branches:
       - main
@@ -24,11 +26,15 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
+env:
+  # Só o no_proxy minúsculo: o compilador de workflows do GitHub
+  # trata chaves de env sem distinguir maiúsculas de minúsculas e
+  # rejeita o arquivo inteiro quando as duas variantes dividem o mapa.
+  no_proxy: "localhost,127.0.0.1,gambi.2lp.in"
+
 jobs:
   test:
     name: "Checks, Tests & Quality Gates"
-    # Guarda: se a forja de casa ler este arquivo pelo fallback, o job
-    # e pulado.
     if: github.server_url == 'https://github.com'
     runs-on: ubuntu-latest
     container:
@@ -39,17 +45,15 @@ jobs:
         with:
           fetch-depth: 0
 
-      # Passo so do espelho (contrato, ticket #99): em job de conteiner
-      # o safe.directory que o checkout registra vale so pra HOME
-      # temporaria dele; sem registrar de novo, o git do conteiner
-      # recusa o workspace por dubious ownership.
+      # Em job de contêiner o safe.directory que o checkout registra
+      # vale só pra HOME temporária dele; sem registrar de novo, o
+      # git do contêiner recusa o workspace por dubious ownership.
       - name: "Registrar workspace como safe.directory"
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
-      # Sem token: o registro gambi responde por leitura anonima
-      # (auth-required: false). A config vai pros dois lugares: em job
-      # de conteiner o GitHub forca HOME=/github/home, mas a imagem
-      # fixa CARGO_HOME=/root/.cargo (armadilha do quati#26).
+      # Registro gambi sem token (leitura anônima), gravado nos dois
+      # lugares: em job de contêiner o cargo lê o $CARGO_HOME da
+      # imagem, não o $HOME temporário do checkout (quati#26).
       - name: "Configure Gambi Cargo Registry (anonymous)"
         run: |
           mkdir -p "$HOME/.cargo"
@@ -71,8 +75,674 @@ jobs:
       - name: "Audit Sovereign CD Workflow"
         run: bash tests/audit_cd_workflow.sh
 
+      - name: "Contract Test — Canonical APK Version Check (gost#87)"
+        run: bash tests/test-check-apk-version.sh
+
+      - name: "Contract Test — Publish Version & Site Bundle (lacraia#98)"
+        run: |
+          bash tests/test-resolve-publish-version.sh
+          bash tests/test-site-bundle.sh
+
       - name: "CCCP Quality Audit"
         run: |
           if command -v cccp >/dev/null 2>&1; then
             cccp check --strict || true
           fi
+
+  deploy-banca:
+    name: "Build La Craia Multiarch for Banca"
+    if: github.server_url == 'https://github.com' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-latest
+    needs: [test]
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+    container:
+      image: ghcr.io/lumenpink/gost-ci-cross:latest
+    steps:
+      - name: "Checkout repository"
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: "Registrar workspace como safe.directory"
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: "Configure Gambi Cargo Registry (anonymous)"
+        run: |
+          mkdir -p "$HOME/.cargo"
+          printf '[registries.gambi]\nindex = "sparse+https://gambi.2lp.in/api/packages/lumen/cargo/"\n' > "$HOME/.cargo/config.toml"
+          if [ -n "${CARGO_HOME:-}" ] && [ "$CARGO_HOME" != "$HOME/.cargo" ]; then
+            mkdir -p "$CARGO_HOME"
+            cp "$HOME/.cargo/config.toml" "$CARGO_HOME/config.toml"
+          fi
+
+      - name: "Determine Version & Release Metadata"
+        id: meta
+        run: |
+          RAW_VER=$(cat VERSION 2>/dev/null || grep -m1 '^version =' Cargo.toml | cut -d '"' -f2)
+          # Fonte única da resolução (lacraia#98, gost#87):
+          # scripts/resolve-publish-version.sh. O VERSION já
+          # pré-release -dev sai verbatim como versão de publicação —
+          # nada de concatenar outro sufixo -dev sobre ele.
+          bash scripts/resolve-publish-version.sh "$RAW_VER" "$GITHUB_REF" >> $GITHUB_OUTPUT
+          echo "date=$(date -u +%Y-%m-%d)" >> $GITHUB_OUTPUT
+
+      - name: "Compile La Craia Multiarch CLI Binaries"
+        run: |
+          echo "★ [1/3] Compilando x86_64-unknown-linux-musl (Linux AMD64)..."
+          RUSTFLAGS="-C target-feature=+crt-static" cargo zigbuild --release --target x86_64-unknown-linux-musl -p lacraia-core || \
+            RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --target x86_64-unknown-linux-musl -p lacraia-core
+
+          echo "★ [2/3] Compilando aarch64-unknown-linux-musl (Linux ARM64)..."
+          RUSTFLAGS="-C target-feature=+crt-static" cargo zigbuild --release --target aarch64-unknown-linux-musl -p lacraia-core || \
+            RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --target aarch64-unknown-linux-musl -p lacraia-core
+
+          echo "★ [3/3] Compilando x86_64-pc-windows-gnu (Windows AMD64)..."
+          ar cr /usr/x86_64-w64-mingw32/lib/libc.a 2>/dev/null || true
+          cargo zigbuild --release --target x86_64-pc-windows-gnu -p lacraia-core || \
+            cargo build --release --target x86_64-pc-windows-gnu -p lacraia-core
+
+      - name: "Package Artifacts & Generate Checksums"
+        run: |
+          VERSION="${{ steps.meta.outputs.version }}"
+          mkdir -p dist/packages
+
+          if [ -d target/x86_64-unknown-linux-musl/release ]; then
+            tar -czf "dist/packages/lacraia-${VERSION}-linux-amd64.tar.gz" \
+              -C target/x86_64-unknown-linux-musl/release lacraia \
+              -C "$PWD" README.md LICENSE 2>/dev/null || \
+            tar -czf "dist/packages/lacraia-${VERSION}-linux-amd64.tar.gz" \
+              -C target/x86_64-unknown-linux-musl/release lacraia
+          fi
+
+          if [ -d target/aarch64-unknown-linux-musl/release ]; then
+            tar -czf "dist/packages/lacraia-${VERSION}-linux-arm64.tar.gz" \
+              -C target/aarch64-unknown-linux-musl/release lacraia \
+              -C "$PWD" README.md LICENSE 2>/dev/null || \
+            tar -czf "dist/packages/lacraia-${VERSION}-linux-arm64.tar.gz" \
+              -C target/aarch64-unknown-linux-musl/release lacraia
+          fi
+
+          if [ -d target/x86_64-pc-windows-gnu/release ]; then
+            cd target/x86_64-pc-windows-gnu/release
+            zip -j "$GITHUB_WORKSPACE/dist/packages/lacraia-${VERSION}-windows-amd64.zip" \
+              lacraia.exe "$GITHUB_WORKSPACE/README.md" "$GITHUB_WORKSPACE/LICENSE" 2>/dev/null || \
+            zip -j "$GITHUB_WORKSPACE/dist/packages/lacraia-${VERSION}-windows-amd64.zip" lacraia.exe
+            cd "$GITHUB_WORKSPACE"
+          fi
+
+          cd dist/packages
+          sha256sum * > SHA256SUMS
+          cd "$GITHUB_WORKSPACE"
+
+      - name: "Upload Banca & Site Artifacts"
+        uses: actions/upload-artifact@v4
+        with:
+          name: banca-packages
+          path: dist/packages/
+
+      - name: "Upload Site Artifact"
+        if: hashFiles('site/**') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: site-bundle
+          path: site/
+
+  deploy-apk:
+    name: "Build Android APKs"
+    if: github.server_url == 'https://github.com' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'pull_request')
+    runs-on: ubuntu-latest
+    needs: [test]
+    container:
+      image: ghcr.io/lumenpink/gost-ci-android:latest
+    steps:
+      - name: "Checkout repository"
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: "Registrar workspace como safe.directory"
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      # O build nativo (cargo) resolve as dependências do workspace
+      # pelo registro gambi em leitura anônima, como no job test.
+      - name: "Configure Gambi Cargo Registry (anonymous)"
+        run: |
+          mkdir -p "$HOME/.cargo"
+          printf '[registries.gambi]\nindex = "sparse+https://gambi.2lp.in/api/packages/lumen/cargo/"\n' > "$HOME/.cargo/config.toml"
+          if [ -n "${CARGO_HOME:-}" ] && [ "$CARGO_HOME" != "$HOME/.cargo" ]; then
+            mkdir -p "$CARGO_HOME"
+            cp "$HOME/.cargo/config.toml" "$CARGO_HOME/config.toml"
+          fi
+
+      - name: "Determine Version & Channel"
+        id: meta
+        run: |
+          RAW_VER=$(cat VERSION 2>/dev/null || echo "0.2.0")
+          echo "version=${RAW_VER}" >> $GITHUB_OUTPUT
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "channel=stable" >> $GITHUB_OUTPUT
+          else
+            echo "channel=nightly" >> $GITHUB_OUTPUT
+          fi
+
+      - name: "Build Native Core (lacraia-jni) for Android"
+        run: |
+          # NDK da imagem gost-ci-android: tenta os layouts usuais.
+          if [ -z "${ANDROID_NDK_HOME:-}" ]; then
+            for d in "$ANDROID_HOME/ndk-bundle" "$ANDROID_HOME"/ndk/* "${ANDROID_SDK_ROOT:-}/ndk"/*; do
+              if [ -d "$d" ]; then export ANDROID_NDK_HOME="$d"; break; fi
+            done
+          fi
+          echo "ANDROID_NDK_HOME=${ANDROID_NDK_HOME:-<indefinido>}"
+          bash scripts/build-native-android.sh arm64-v8a
+
+      - name: "Build Android APKs (Release) (android-apks)"
+        run: |
+          cd packages/lacraia-android
+          chmod +x gradlew
+          ./gradlew assembleRelease
+
+      - name: "Verify Native Core Inside APK"
+        run: |
+          unzip -l packages/lacraia-android/app/build/outputs/apk/release/app-release.apk | grep -F "lib/arm64-v8a/liblacraia_jni.so"
+          echo "✔ liblacraia_jni.so presente no APK (arm64-v8a)"
+
+      # Sem keystore da fábrica no GitHub (ela nunca sai de casa):
+      # este passo só assina se a chave existir no ambiente — no
+      # GitHub ela não existe e o passo é no-op. Quem assina de
+      # release é o Kombinat, na entrega pra Pratilera (kombinat#75).
+      - name: "Collect & Sign APKs"
+        run: |
+          mkdir -p dist site
+          # Gerenciamento de android-apks (lacraia.apk e simbiotyka.apk)
+          cp packages/lacraia-android/app/build/outputs/apk/release/app-release.apk dist/lacraia.apk
+          cp packages/lacraia-android/simbiotyka/build/outputs/apk/release/simbiotyka-release.apk dist/simbiotyka.apk
+
+          if [ -x scripts/sign-release.sh ] && [ -f /root/.android/in_twolp_release.keystore ]; then
+            bash scripts/sign-release.sh dist/lacraia.apk || true
+            bash scripts/sign-release.sh dist/simbiotyka.apk || true
+          fi
+
+          cp dist/lacraia.apk site/lacraia.apk
+          cp dist/simbiotyka.apk site/simbiotyka.apk
+
+          cat <<EOF > site/version.json
+          {
+            "version": "${{ steps.meta.outputs.version }}",
+            "package_id": "in.twolp.lacraia.app",
+            "apk_url": "https://lacraia.2lp.in/lacraia.apk",
+            "apps": {
+              "lacraia-app": {
+                "apk_url": "https://lacraia.2lp.in/lacraia.apk"
+              },
+              "simbiotyka": {
+                "apk_url": "https://lacraia.2lp.in/simbiotyka.apk"
+              }
+            }
+          }
+          EOF
+
+      - name: "Verify APK Canonical Version (gost#87)"
+        run: |
+          bash scripts/check-apk-version.sh dist/lacraia.apk in.twolp.lacraia.app
+          bash scripts/check-apk-version.sh dist/simbiotyka.apk in.twolp.lacraia.simbiotyka
+
+      - name: "Upload Signed APK Artifacts"
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-packages
+          path: |
+            dist/lacraia.apk
+            dist/simbiotyka.apk
+
+      # Arquivos do site GERADOS por esta build (lacraia#98): o job
+      # publish os sobrepõe ao site-bundle estático antes de empacotar
+      # o site, pra o pacote publicado carregar os APKs e o
+      # version.json atuais — não os do checkout.
+      - name: "Upload Generated Site Files"
+        uses: actions/upload-artifact@v4
+        with:
+          name: site-generated
+          path: |
+            site/lacraia.apk
+            site/simbiotyka.apk
+            site/version.json
+
+  publish:
+    name: "Publish All Artifacts to Forgejo Generic Packages"
+    if: github.server_url == 'https://github.com' && github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-latest
+    needs: [deploy-banca, deploy-apk]
+    container:
+      image: ghcr.io/lumenpink/gost-ci-cross:latest
+    env:
+      # Coordenadas da forja por variáveis do repo (desacoplamento,
+      # lacraia#115): sem elas, o passo de publicação pula como verde.
+      FORGE_URL: ${{ vars.FORGE_URL }}
+      FORGE_REPO: ${{ vars.FORGE_REPO }}
+    steps:
+      - name: "Checkout repository"
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: "Registrar workspace como safe.directory"
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: "Download Site Artifact"
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: site-bundle
+          path: site
+
+      # Montagem do site da build atual (lacraia#98): os arquivos
+      # gerados pelo deploy-apk (APKs + version.json) sobrepõem o
+      # bundle estático ANTES do upload do site.
+      - name: "Download Generated Site Files"
+        uses: actions/download-artifact@v4
+        with:
+          name: site-generated
+          path: site
+
+      - name: "Download APK Artifacts"
+        uses: actions/download-artifact@v4
+        with:
+          name: apk-packages
+          path: dist/apk
+
+      - name: "Download Banca Packages"
+        uses: actions/download-artifact@v4
+        with:
+          name: banca-packages
+          path: dist/packages
+
+      - name: "Publish Site, APKs & Binaries Atomically Under Unified Version"
+        id: pub
+        env:
+          GAMBI_2LP_IN_TOKEN: ${{ secrets.GAMBI_2LP_IN_TOKEN }}
+          VERSION: ${{ needs.deploy-banca.outputs.version }}
+        run: |
+          # Desacoplamento (lacraia#115): sem as variáveis da forja,
+          # este repo não é a fábrica e o passo pula como verde.
+          FORGE_URL="${FORGE_URL%/}"
+          if [ -z "$FORGE_URL" ] || [ -z "${FORGE_REPO:-}" ]; then
+            echo "FORGE_URL/FORGE_REPO não configuradas neste repo; publicação pulada (verde por desenho, lacraia#115)."
+            exit 0
+          fi
+          # O cccp package upload resolve host, dono e token a partir
+          # do remote origin do checkout — que no GitHub é o
+          # github.com, onde este job não tem token. Apontar o origin
+          # pras coordenadas da forja vindas das variáveis do repo
+          # (lição do lauda#264). O token vai pelo env do passo.
+          git remote set-url origin "${FORGE_URL}/${FORGE_REPO}.git"
+          if [ -d site ] && [ -n "$(ls -A site 2>/dev/null)" ]; then
+            cccp package upload site --version "$VERSION"
+          fi
+          for apk in dist/apk/*.apk; do
+            [ -f "$apk" ] || continue
+            cccp package upload "$apk" --version "$VERSION"
+          done
+          for PKG in dist/packages/*; do
+            [ -f "$PKG" ] || continue
+            cccp package upload "$PKG" --version "$VERSION"
+          done
+          echo "published=true" >> "$GITHUB_OUTPUT"
+
+      # Descritores dos artefatos publicados (tipos apk/binary do
+      # contrato ci_ready): o notify monta o manifesto a partir deles.
+      # O site não entra no manifesto: os bytes dele nascem dentro do
+      # cccp package upload e a frente de sites da La Craia não
+      # consome manifesto (sem manifest_url no delivery.toml) — ela
+      # lê o pacote genérico direto, como as demais frentes.
+      - name: "Emit Artifact Descriptors"
+        if: steps.pub.outputs.published == 'true'
+        env:
+          VERSION: ${{ needs.deploy-banca.outputs.version }}
+        run: |
+          FORGE_URL="${FORGE_URL%/}"
+          OWNER="${FORGE_REPO%%/*}"
+          PKGNAME="${FORGE_REPO##*/}"
+          mkdir -p descriptors
+          emit() {
+            file="$1"; type="$2"
+            base="$(basename "$file")"
+            digest="sha256:$(sha256sum "$file" | cut -d' ' -f1)"
+            printf '{"type":"%s","name":"%s","version":"%s","location":"%s","digest":"%s"}\n' \
+              "$type" "$base" "$VERSION" \
+              "${FORGE_URL}/api/packages/${OWNER}/generic/${PKGNAME}/${VERSION}/${base}" \
+              "$digest" > "descriptors/${base}.json"
+          }
+          for apk in dist/apk/*.apk; do
+            [ -f "$apk" ] || continue
+            emit "$apk" apk
+          done
+          for pkg in dist/packages/*; do
+            [ -f "$pkg" ] || continue
+            case "$pkg" in *SHA256SUMS) continue ;; esac
+            emit "$pkg" binary
+          done
+          ls -l descriptors/
+
+      - name: "Upload Artifact Descriptors"
+        if: steps.pub.outputs.published == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: descriptor-lacraia
+          path: descriptors/
+          if-no-files-found: error
+
+  version-bump:
+    name: "Version Bump pós-merge (cccp)"
+    if: github.server_url == 'https://github.com' && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    needs: [test]
+    container:
+      image: ghcr.io/lumenpink/gost-ci-wasm:latest
+    env:
+      GAMBI_2LP_IN_TOKEN: ${{ secrets.GAMBI_2LP_IN_TOKEN }}
+      # Coordenadas da forja por variáveis do repo (lacraia#115):
+      # sem elas, o job pula como verde.
+      FORGE_URL: ${{ vars.FORGE_URL }}
+      FORGE_REPO: ${{ vars.FORGE_REPO }}
+      # Coordenadas do GitHub pelo contexto, pro poll do veredito:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPOSITORY: ${{ github.repository }}
+    steps:
+      - name: "Checkout repository (histórico completo e tags)"
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: "Registrar workspace como safe.directory"
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: "Calcular versão pela regra do cccp e entregar via PR curto (gost#85)"
+        run: |
+          # Guarda anti-laço: o merge de um bump (ou qualquer [skip ci])
+          # não pode gerar um novo bump.
+          if echo "${{ github.event.head_commit.message }}" | grep -qiF "[skip ci]"; then
+            echo "HEAD já é merge de bump/[skip ci]; nada a fazer."
+            exit 0
+          fi
+
+          # Desacoplamento (lacraia#115): as coordenadas da forja vêm
+          # de variáveis do repo — no GitHub, github.server_url e
+          # github.repository apontam pro GitHub, não pra forja.
+          # Sem as variáveis, este repo não é a fábrica e o job pula
+          # como verde (skip ≠ falha). Com as variáveis setadas, a
+          # sonda de credencial abaixo segue ruidosa (ERR_BUMP_PUSH):
+          # fábrica configurada + falha = barulho, nunca silêncio.
+          FORGE_URL="${FORGE_URL%/}"
+          if [ -z "$FORGE_URL" ] || [ -z "${FORGE_REPO:-}" ]; then
+            echo "FORGE_URL/FORGE_REPO não configuradas neste repo; bump pulado (verde por desenho, lacraia#115)."
+            exit 0
+          fi
+          API_ROOT="${FORGE_URL}/api/v1"
+          FORGE_REPO_PATH="/repos/${FORGE_REPO}"
+          FORGE_GIT_URL="${FORGE_URL}/${FORGE_REPO}.git"
+
+          # Sonda de credencial ANTES de qualquer escrita: sem o
+          # token da forja válido, o job morre ruidoso aqui
+          # (ERR_BUMP_PUSH) e nada é publicado sem bump (gost#87).
+          if [ -z "${GAMBI_2LP_IN_TOKEN:-}" ]; then
+            echo "❌ ERRO CRÍTICO (ERR_BUMP_PUSH): secret GAMBI_2LP_IN_TOKEN não configurado no repo do GitHub; bump não entregue." >&2
+            exit 1
+          fi
+          code="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: token ${GAMBI_2LP_IN_TOKEN}" "${API_ROOT}/user" || true)"
+          if [ "$code" != "200" ]; then
+            echo "❌ ERRO CRÍTICO (ERR_BUMP_PUSH): o token da esteira não respondeu na API da forja (HTTP $code); bump não entregue." >&2
+            exit 1
+          fi
+          FORGE_TOKEN="$GAMBI_2LP_IN_TOKEN"
+          FORGE_LOGIN="$(curl -s -H "Authorization: token ${FORGE_TOKEN}" "${API_ROOT}/user" | sed -n 's/.*"login"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+          if [ -z "$FORGE_LOGIN" ]; then
+            echo "❌ ERRO CRÍTICO (ERR_BUMP_PUSH): não foi possível ler o login do ator na API da forja." >&2
+            exit 1
+          fi
+          echo "Ator da forja neste job: ${FORGE_LOGIN}"
+
+          # O push da branch de bump vai pra forja por um remote
+          # próprio autenticado, derivado da URL git vinda das
+          # variáveis; o origin deste checkout é o espelho do
+          # GitHub e não recebe a branch de bump.
+          FORGE_GIT_SCHEME="${FORGE_GIT_URL%%://*}"
+          FORGE_GIT_HOSTPATH="${FORGE_GIT_URL#*://}"
+          git remote add forge "${FORGE_GIT_SCHEME}://${FORGE_LOGIN}:${FORGE_TOKEN}@${FORGE_GIT_HOSTPATH}"
+
+          OLD_VERSION="$(tr -d '[:space:]' < VERSION)"
+          cccp gen-version -f dev -w
+          NEW_VERSION="$(tr -d '[:space:]' < VERSION)"
+
+          if [ "$OLD_VERSION" = "$NEW_VERSION" ]; then
+            echo "Versão já sincronizada ($NEW_VERSION); nenhum commit necessário."
+            git checkout -- VERSION 2>/dev/null || true
+            exit 0
+          fi
+
+          git config user.name "Lacraia Version Bot"
+          git config user.email "bot@2lp.in"
+
+          NNN="$(printf '%s' "$NEW_VERSION" | sed -nE 's/.*-dev\.([0-9]+).*/\1/p')"
+          if [ -z "$NNN" ]; then
+            echo "❌ ERRO CRÍTICO: versão calculada sem -dev.NNN: $NEW_VERSION" >&2
+            exit 1
+          fi
+          BUMP_BRANCH="chore/version-bump-${NNN}"
+
+          # A protection da main recusa push direto: o commit de bump
+          # nasce na branch curta e volta por PR. A mensagem do commit
+          # NÃO carrega [skip ci] de propósito: quem carrega é a
+          # mensagem do merge, senão a CI do próprio PR de bump seria
+          # pulada e o laço nunca fecharia.
+          if git ls-remote --exit-code forge "refs/heads/${BUMP_BRANCH}" >/dev/null 2>&1; then
+            git fetch --quiet forge "$BUMP_BRANCH"
+            BUMP_SHA="$(git rev-parse FETCH_HEAD)"
+            echo "Branch de bump já existia; reutilizando head ${BUMP_SHA}."
+          else
+            git checkout -b "$BUMP_BRANCH"
+            git add -u
+            git commit -m "chore(version): bump para ${NEW_VERSION} (ref #115)"
+            git push forge "$BUMP_BRANCH"
+            BUMP_SHA="$(git rev-parse HEAD)"
+          fi
+          echo "✓ Commit de bump em ${BUMP_BRANCH} (${BUMP_SHA})."
+
+          # O laço se fecha AQUI: o auto-merge nativo da forja não lê
+          # os checks do GitHub (o status combinado do head fica
+          # vazio). Este job lê o veredito do run no GitHub pro head
+          # exato e, verde, mergeia ele mesmo pela API da forja
+          # (molde provado no lauda#258).
+          export FORGE_TOKEN API_ROOT BUMP_BRANCH BUMP_SHA NEW_VERSION
+          export REPO_PATH="$FORGE_REPO_PATH"
+          node --input-type=module <<'NODEEOF'
+          const apiRoot = process.env.API_ROOT;
+          const repo = process.env.REPO_PATH;
+          const token = process.env.FORGE_TOKEN;
+          const branch = process.env.BUMP_BRANCH;
+          const sha = process.env.BUMP_SHA;
+          const version = process.env.NEW_VERSION;
+          const ghRepo = process.env.GH_REPOSITORY;
+          const ghToken = process.env.GH_TOKEN;
+
+          async function api(method, path, body) {
+            const res = await fetch(`${apiRoot}${path}`, {
+              method,
+              headers: {
+                Authorization: `token ${token}`,
+                "Content-Type": "application/json",
+                Accept: "application/json",
+              },
+              body: body ? JSON.stringify(body) : undefined,
+            });
+            const text = await res.text();
+            let json = null;
+            try { json = text ? JSON.parse(text) : null; } catch { /* corpo vazio */ }
+            return { status: res.status, json, text };
+          }
+
+          async function gh(path) {
+            const res = await fetch(`https://api.github.com${path}`, {
+              headers: {
+                Authorization: `Bearer ${ghToken}`,
+                Accept: "application/vnd.github+json",
+                "X-GitHub-Api-Version": "2022-11-28",
+              },
+            });
+            const text = await res.text();
+            let json = null;
+            try { json = text ? JSON.parse(text) : null; } catch { /* corpo vazio */ }
+            return { status: res.status, json, text };
+          }
+
+          const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+          const me = await api("GET", "/user");
+          console.log(`Ator da forja neste job: ${me.json?.login ?? "desconhecido"}`);
+
+          let pr = null;
+          const list = await api("GET", `${repo}/pulls?state=all&limit=50`);
+          const daBranch = Array.isArray(list.json)
+            ? list.json.filter((p) => p.head && p.head.ref === branch)
+            : [];
+          const jaMergeado = daBranch.find((p) => p.merged);
+          if (jaMergeado) {
+            console.log(`PR de bump #${jaMergeado.number} (${branch}) já mergeado; nada a fazer.`);
+            process.exit(0);
+          }
+          pr = daBranch.find((p) => p.state === "open") ?? null;
+          if (pr) {
+            console.log(`PR de bump já aberto: #${pr.number} (${branch}); reutilizando.`);
+          } else {
+            const created = await api("POST", `${repo}/pulls`, {
+              title: `chore(version): bump para ${version} (ref #115)`,
+              body: "PR automático do job `version-bump` (lacraia#115).\n\nDevolve à main a versão calculada pelo cccp, pela rota do PR curto (gost#85): a protection da main recusa push direto.\n\nQuem mergeia é o próprio job, depois de ler o veredito `success` do run deste workflow no GitHub pro head exato desta branch (a forja não lê os checks do GitHub, então o auto-merge nativo dela não é confiável aqui). A mensagem do merge carrega `[skip ci]` pra cadeia de bumps terminar aqui.",
+              head: branch,
+              base: "main",
+            });
+            if (created.status < 200 || created.status >= 300) {
+              console.error(`❌ Falha ao abrir o PR de bump: HTTP ${created.status}: ${created.text}`);
+              process.exit(1);
+            }
+            pr = created.json;
+            console.log(`PR de bump aberto: #${pr.number} (${branch}).`);
+          }
+
+          // Poll do veredito no GitHub: a branch chega pelo espelho
+          // (pode demorar) e o run leva o tempo do job de checks.
+          // Teto de 75 min; estourar é ERR_BUMP_PUSH, nunca merge no
+          // escuro.
+          const deadline = Date.now() + 75 * 60 * 1000;
+          let verdict = null;
+          while (Date.now() < deadline) {
+            const runs = await gh(`/repos/${ghRepo}/actions/runs?branch=${encodeURIComponent(branch)}&per_page=10`);
+            const run = (runs.json?.workflow_runs ?? []).find((r) => r.head_sha === sha);
+            if (run && run.status === "completed") {
+              verdict = run.conclusion;
+              break;
+            }
+            await sleep(60 * 1000);
+          }
+          if (verdict !== "success") {
+            console.error(`❌ ERRO CRÍTICO (ERR_BUMP_PUSH): veredito do GitHub pro head ${sha} não é success (obtido: ${verdict ?? "teto do poll sem run concluído"}); PR #${pr.number} deixado aberto, bump não mergeado.`);
+            process.exit(1);
+          }
+          console.log(`✓ Veredito do GitHub pro head ${sha}: success. Mergeando o PR #${pr.number} pela API da forja...`);
+
+          const merge = await api("POST", `${repo}/pulls/${pr.number}/merge`, {
+            Do: "merge",
+            MergeTitleField: `chore(version): bump para ${version} (ref #115) [skip ci]`,
+            MergeMessageField: `Merge feito pelo próprio job version-bump (lacraia#115), com o veredito success lido no run do GitHub do head ${sha}.`,
+            head_commit_id: sha,
+            delete_branch_after_merge: true,
+          });
+          if (merge.status < 200 || merge.status >= 300) {
+            console.error(`❌ ERRO CRÍTICO (ERR_BUMP_PUSH): merge do PR #${pr.number} recusado: HTTP ${merge.status}: ${merge.text}`);
+            process.exit(1);
+          }
+          const check = await api("GET", `${repo}/pulls/${pr.number}`);
+          if (!check.json?.merged) {
+            console.error(`❌ ERRO CRÍTICO (ERR_BUMP_PUSH): merge do PR #${pr.number} não confirmado na leitura de volta (merged != true).`);
+            process.exit(1);
+          }
+          console.log(`✓ PR #${pr.number} mergeado (merge commit ${check.json.merge_commit_sha}); VERSION da main agora é ${version}.`);
+          NODEEOF
+
+  notify:
+    name: "Notify Gossnab (ci_ready)"
+    # Fase final canônica (gossnab#112): avisa o Gossnab uma única
+    # vez por (repo, SHA), com o manifesto de artefatos. Autenticação
+    # pelo token OIDC efêmero do run (gossnab#120 — sem segredo de
+    # notify) e endpoint/audiência por variável do repo
+    # (gossnab#124): sem as variáveis, o job é pulado como verde.
+    # O receptor exige event_name=push: dispatch manual não notifica.
+    needs: [publish]
+    if: success() && github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) && vars.GOSSNAB_URL != '' && vars.GOSSNAB_AUDIENCE != ''
+    runs-on: ubuntu-latest
+    # Sem checkout neste job: o gh resolve o repo por GH_REPO
+    # (sem contexto de git ele morre com "not a git repository").
+    env:
+      GH_REPO: ${{ github.repository }}
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - name: "Baixar os descritores dos artefatos"
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          pattern: descriptor-*
+          path: descriptors
+          merge-multiple: true
+
+      - name: "Montar o manifesto"
+        id: manifest
+        run: |
+          count=$(find descriptors -name '*.json' 2>/dev/null | wc -l)
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+          if [ "$count" -gt 0 ]; then
+            jq -s '{repo: "${{ github.repository }}", sha: "${{ github.sha }}", artifacts: .}' descriptors/*.json > ci-manifest.json
+          fi
+
+      - name: "Publicar o manifesto na release latest"
+        if: steps.manifest.outputs.count != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view latest >/dev/null 2>&1 || gh release create latest --title "latest (CI)"
+          # latest sempre publicada, nunca draft e nunca pre-release:
+          # é da URL padronizada dela
+          # (releases/latest/download/ci-manifest.json) que o Gossnab
+          # recupera o manifesto quando o notify se perde.
+          gh release edit latest --draft=false --prerelease=false
+          gh release upload latest ci-manifest.json --clobber
+
+      - name: "Notificar o Gossnab (ci_ready)"
+        if: steps.manifest.outputs.count != '0'
+        run: |
+          token="$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=${{ vars.GOSSNAB_AUDIENCE }}" | jq -r .value)"
+          curl -fsS -X POST "${{ vars.GOSSNAB_URL }}/api/v1/webhooks/github" \
+            -H "X-GitHub-Event: ci_ready" \
+            -H "Authorization: Bearer $token" \
+            -H "Content-Type: application/json" \
+            --data-binary @ci-manifest.json
+
+  build-container:
+    name: "Build Container Image"
+    # Só o build: o destino da imagem (registro de onde a entrega
+    # busca) muda pro GHCR pela frente do tulipa-infra#332; nenhum
+    # push improvisado aqui (molde do Mocambo). Até lá este job é o
+    # portão de integridade do Dockerfile.
+    if: github.server_url == 'https://github.com' && github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    runs-on: ubuntu-latest
+    needs: [test]
+    steps:
+      - name: "Checkout repository"
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: "Build local Docker Image"
+        run: |
+          docker build -t lacraia:ci -f ./Dockerfile .
