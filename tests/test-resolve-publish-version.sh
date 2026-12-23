@@ -21,7 +21,7 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 RESOLVER="$REPO_ROOT/scripts/resolve-publish-version.sh"
-WORKFLOW="$REPO_ROOT/.forgejo/workflows/ci.yml"
+WORKFLOW="$REPO_ROOT/.github/workflows/ci.yml"
 
 PASS=0
 FAIL=0

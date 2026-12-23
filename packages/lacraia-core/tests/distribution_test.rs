@@ -183,9 +183,9 @@ fn test_delivery_app_id_matches_android_application_id() {
 #[test]
 fn test_ci_workflow_apk_publishing_step() {
     let repo_root = get_repo_root();
-    let ci_yaml_path = repo_root.join(".forgejo/workflows/ci.yml");
+    let ci_yaml_path = repo_root.join(".github/workflows/ci.yml");
 
-    let ci_yaml = fs::read_to_string(&ci_yaml_path).expect("Leitura de .forgejo/workflows/ci.yml");
+    let ci_yaml = fs::read_to_string(&ci_yaml_path).expect("Leitura de .github/workflows/ci.yml");
 
     assert!(
         ci_yaml.contains("android-apks"),
