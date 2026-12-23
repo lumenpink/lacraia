@@ -229,14 +229,19 @@ async function clickQueueButton(page, buttonText) {
 
 // Clica na primeira linha da fila (o "pular para esta faixa") pelo
 // DOM, pela mesma razão do clickQueueButton.
-async function clickFirstQueueRow(page) {
-  const clicked = await page.evaluate(() => {
-    const row = document.querySelector('.queue-item-row');
+// Clica na linha da fila cujo título contém o texto — a cabeça da
+// fila pode ser uma faixa do autopilot, então "a primeira linha"
+// nem sempre é a faixa que o cenário enfileirou (ticket #111).
+async function clickQueueRowByTitle(page, text) {
+  const clicked = await page.evaluate((needle) => {
+    const row = Array.from(document.querySelectorAll('.queue-item-row')).find((r) =>
+      r.textContent.toUpperCase().includes(needle.toUpperCase())
+    );
     if (!row) return false;
     row.click();
     return true;
-  });
-  assert(clicked, 'First queue row must exist to click');
+  }, text);
+  assert(clicked, `Queue row containing '${text}' must exist to click`);
 }
 
 async function ensureBackendReady() {
@@ -687,6 +692,13 @@ async function main() {
       const dropdown = page.locator('#search-dropdown');
       await dropdown.waitFor({ state: 'visible', timeout: 12000 });
 
+      // Ticket #111: a mesma faixa local×online não pode aparecer
+      // duplicada no dropdown — 'Construção' é o caso de ponta da
+      // divergência de acento (id local sem acento × candidato
+      // online acentuado): exatamente UMA linha para ela.
+      const construcaoRows = await dropdown.locator('.search-item', { hasText: 'Construção' }).count();
+      assert(construcaoRows === 1, `Search dropdown must show exactly 1 row for 'Construção', got ${construcaoRows}`);
+
       // Assert all 4 action buttons exist in candidate row
       const candidateRow = dropdown.locator('.search-item').first();
       await candidateRow.waitFor({ state: 'visible', timeout: 12000 });
@@ -807,14 +819,16 @@ async function main() {
       const page = await context.newPage();
       await page.goto(`${BASE_URL}/app?cabin=${queueCabin}&master_key=chave-de-teste-e2e-local`, { waitUntil: 'domcontentloaded' });
 
-      // Add Track 1 (Kraftwerk) e Track 2 (Daft Punk — id local e
-      // online convergentes; 'Chico' cairia na divergência de acento
-      // do merge de busca). A sincronização é pelo estado (a linha
-      // aparece na fila), não por espera fixa: a contagem exata com
-      // sleep era a fonte histórica de flakiness deste cenário.
+      // Add Track 1 (Kraftwerk) e Track 2 (Chico Buarque —
+      // 'Construção' de volta ao repertório: era evitada pela
+      // divergência de acento do merge de busca, corrigida no
+      // ticket #111; enfileirar a linha mesclada é a prova de
+      // ponta). A sincronização é pelo estado (a linha aparece na
+      // fila), não por espera fixa: a contagem exata com sleep era
+      // a fonte histórica de flakiness deste cenário.
       await searchPick(page, 'Kraftwerk', 'enqueue');
       await page.waitForFunction(() => document.querySelectorAll('.queue-item-row').length === 1, undefined, { timeout: 10000 });
-      await searchPick(page, 'Daft', 'enqueue');
+      await searchPick(page, 'Chico', 'enqueue');
       await page.waitForFunction(() => document.querySelectorAll('.queue-item-row').length === 2, undefined, { timeout: 10000 });
 
       const initialCount = await page.locator('.queue-item-row').count();
@@ -1094,12 +1108,13 @@ async function main() {
         `Queue must start completely clean, got: ${initialQueueText}`
       );
 
-      // Step 2: Enqueue Track 1 (Daft Punk - One More Time; id local
-      // e online convergentes — 'Construção' cai na divergência de
-      // acento do merge de busca, achado registrado no laudo do #103)
+      // Step 2: Enqueue Track 1 (Chico Buarque - Construção, de
+      // volta ao repertório: a divergência de acento do merge de
+      // busca que a evitava — achado do laudo do #103 — foi
+      // corrigida no ticket #111)
       const input = page.locator('#enqueue-input');
       const dropdown = page.locator('#search-dropdown');
-      await searchPick(page, 'One More Time', 'enqueue');
+      await searchPick(page, 'Construção', 'enqueue');
 
       // Verify exactly ONE item was added (not twice!) — esperando o
       // estado, não um sleep: a linha tem que aparecer e ficar em 1.
@@ -1155,16 +1170,22 @@ async function main() {
       const isPaused = await page.evaluate(() => document.getElementById('audio-engine').paused);
       assert(isPaused, 'Audio element must be paused after clicking pause');
 
-      // Step 5: Enqueue Track 2 (Kraftwerk - Autobahn)
+      // Step 5: Enqueue Track 2 (Kraftwerk - Autobahn). Com a
+      // Track 1 ativa, o autopilot repovoa a janela lookahead com
+      // os vizinhos de similaridade dela — contagem exata de
+      // linhas NÃO é contrato aqui (mesmo princípio do Step 7,
+      // provado no diagnóstico do #111: a fila tinha 5 linhas do
+      // autopilot + a Track 2 em #06). O contrato é a Track 2
+      // estar entre as próximas.
       await searchPick(page, 'Kraftwerk', 'enqueue');
+      await page.waitForFunction(() => {
+        const rows = Array.from(document.querySelectorAll('.queue-item-row .queue-item-title')).map((e) => e.textContent.toUpperCase());
+        return rows.some((r) => r.includes('AUTOBAHN'));
+      }, undefined, { timeout: 10000 });
 
-      // Verify upcoming queue has Track 2 (Track 1 is currently loaded/active in player, not in upcoming queue)
-      await page.waitForFunction(() => document.querySelectorAll('.queue-item-row').length === 1, undefined, { timeout: 10000 });
-      const queueCountAfter2 = await page.locator('.queue-item-row').count();
-      assert(queueCountAfter2 === 1, `Queue must have exactly 1 upcoming item after second enqueue, got ${queueCountAfter2}`);
-
-      // Step 6: Muda pra ela (Click on Track 2 row to jump directly to it)
-      await clickFirstQueueRow(page);
+      // Step 6: Muda pra ela (click na linha da Track 2 — com o
+      // autopilot à frente, ela não é necessariamente a primeira)
+      await clickQueueRowByTitle(page, 'Autobahn');
       await page.waitForTimeout(800);
 
       // Verify player switched to Track 2 and resumed playback
