@@ -1755,6 +1755,37 @@ mod tests {
         assert_eq!(results[0].mbid.as_deref(), Some(uuid));
     }
 
+    /// Aceite #111.1 (espelho): a divergência também ocorre ao
+    /// contrário — local gravada com o id acentuado (como o
+    /// provedor persiste desde o #114) × online sem acento. A
+    /// normalização é dos DOIS lados: uma linha só, id local
+    /// preservado. (Cobertura aberta pela mutação manual da ph7:
+    /// o mutante que normalizava um lado só sobrevivia sem ela.)
+    #[test]
+    fn merge_search_results_merges_accented_local_with_unaccented_online() {
+        let uuid = "22222222-2222-4222-8222-222222222222";
+        let mut local = local_track(
+            "chico buarque:construção",
+            "Chico Buarque",
+            "Construção",
+        );
+        local.cached_path = Some("/cache/chico_buarque_construção.webm".to_string());
+        let results = merge_search_results(
+            vec![local],
+            vec![mb_candidate(
+                "chico buarque:construcao",
+                "Chico Buarque",
+                "Construção",
+                uuid,
+            )],
+            10,
+        );
+        assert_eq!(results.len(), 1, "a mescla normaliza os dois lados");
+        assert_eq!(results[0].id, "chico buarque:construção");
+        assert_eq!(results[0].mbid.as_deref(), Some(uuid));
+        assert!(results[0].cached);
+    }
+
     /// Aceite #111.2: ids que diferem além de acento/caixa são
     /// faixas diferentes e continuam em linhas separadas — a
     /// normalização não vira fuzzy.
