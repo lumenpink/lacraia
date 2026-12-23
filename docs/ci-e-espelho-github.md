@@ -46,8 +46,11 @@ outra forja ler o arquivo pelo fallback, tudo pula). Jobs:
   APK e check de versão canônica (`scripts/check-apk-version.sh`,
   spec em `docs/versao-canonica-apk.md`). Roda também em PR (prova
   antes do merge, #91). Imagem `ghcr.io/lumenpink/gost-ci-android:latest`.
-  Sem keystore da fábrica no GitHub: o APK sai com a assinatura que o
-  Gradle der; **quem assina de release é o Kombinat, na entrega**
+  Sem keystore da fábrica no GitHub: o job gera a keystore de debug
+  descartável (identidade pública padrão do Android) que o fallback
+  do `signingConfig` dos módulos espera — sem ela o `packageRelease`
+  morre sem `storeFile`. O APK sai com essa assinatura descartável;
+  **quem assina de release é o Kombinat, na entrega**
   (kombinat#75), como no Lauda e no Mocambo.
 - `publish` — só em push pra `main`/tags, depois de `deploy-banca` e
   `deploy-apk` verdes. Publica site, APKs e pacotes da Banca

@@ -105,9 +105,14 @@ fn test_github_workflow_carries_delivery_and_notify() {
     let content = github_workflow();
 
     // deploy-apk: core nativo embarcado, prova da .so e versão
-    // canônica dos dois APKs.
+    // canônica dos dois APKs. Sem a chave da fábrica no GitHub, o
+    // job garante a keystore de debug descartável que o fallback
+    // do signingConfig espera (senão o packageRelease morre sem
+    // storeFile — run 51324190600).
     for needle in [
         "scripts/build-native-android.sh",
+        "keytool",
+        "debug.keystore",
         "gradlew assembleRelease",
         "lib/arm64-v8a/liblacraia_jni.so",
         "check-apk-version.sh dist/lacraia.apk in.twolp.lacraia.app",

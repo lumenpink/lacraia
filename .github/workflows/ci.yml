@@ -237,6 +237,40 @@ jobs:
           echo "ANDROID_NDK_HOME=${ANDROID_NDK_HOME:-<indefinido>}"
           bash scripts/build-native-android.sh arm64-v8a
 
+      # Assinatura de build (diagnóstico do run 51324190600):
+      # o signingConfig "release" dos dois módulos lê, nesta ordem,
+      # a keystore da fábrica (~/.android/in_twolp_release.*) ou a
+      # debug.keystore padrão; no contêiner do GitHub nenhuma das
+      # duas existe e o packageRelease morre com "SigningConfig
+      # release is missing required property storeFile". Sem a chave
+      # da fábrica (que nunca sai de casa), o passo gera a keystore
+      # de debug descartável e pública por desenho (alias
+      # androiddebugkey, senha "android" — as credenciais que o
+      # fallback do gradle espera), nos dois homes candidatos do
+      # contêiner. keytool é ferramenta do JDK da imagem hermética
+      # (nada se instala aqui). Quem assina de release é o Kombinat,
+      # na entrega (kombinat#75) — molde do Lauda/Mocambo.
+      - name: "Garantir keystore descartável de build (sem a chave da fábrica)"
+        run: |
+          if [ -f /root/.android/in_twolp_release.keystore ] || [ -f "${HOME}/.android/in_twolp_release.keystore" ]; then
+            echo "Keystore da fábrica presente no ambiente; nada a gerar."
+            exit 0
+          fi
+          for home_dir in "$HOME" /root; do
+            [ -n "$home_dir" ] || continue
+            ks="${home_dir}/.android/debug.keystore"
+            if [ -f "$ks" ]; then
+              echo "debug.keystore já existe em $ks"
+              continue
+            fi
+            mkdir -p "${home_dir}/.android"
+            keytool -genkeypair -v -keystore "$ks" -alias androiddebugkey \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass android -keypass android \
+              -dname "CN=Android Debug,O=Android,C=US"
+            echo "debug.keystore descartável gerada em $ks"
+          done
+
       - name: "Build Android APKs (Release) (android-apks)"
         run: |
           cd packages/lacraia-android
