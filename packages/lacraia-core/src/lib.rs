@@ -733,18 +733,30 @@ pub async fn handle_cabin_info(
 /// da busca, propagando o `mbid` do provedor (ticket #102):
 ///
 /// - candidato online novo entra com o seu `mbid`;
-/// - faixa local que o provedor também retornou (mesmo id) é
+/// - faixa local que o provedor também retornou (mesma faixa) é
 ///   anotada com o `mbid` dele, sem duplicar;
 /// - nada é inventado: sem resultado local nem online, a lista é
 ///   vazia — a faixa sintética `Tripulação: <termo>` não existe mais.
+///
+/// "Mesma faixa" é casamento por id **normalizado** (ticket #111):
+/// sem acentos e em caixa baixa, por `db::strip_accents` — a
+/// normalização canônica do projeto, a mesma do resolver e da busca
+/// normalizada no banco. Sem ela, o id local sem acento
+/// (`chico buarque:construcao`, como nasceu em bancos antigos) e o
+/// id online acentuado (`chico buarque:construção`) viravam duas
+/// linhas para a mesma música.
 fn merge_search_results(
     local: Vec<TrackRecord>,
     online: Vec<similarity::SimilarityCandidate>,
     limit: usize,
 ) -> Vec<TrackSearchResult> {
-    let mbid_by_id: std::collections::HashMap<&str, &str> = online
+    let mbid_by_normalized_id: std::collections::HashMap<String, &str> = online
         .iter()
-        .filter_map(|c| c.mbid.as_deref().map(|m| (c.id.as_str(), m)))
+        .filter_map(|c| {
+            c.mbid
+                .as_deref()
+                .map(|m| (db::strip_accents(&c.id), m))
+        })
         .collect();
 
     let mut results: Vec<TrackSearchResult> = Vec::new();
@@ -760,10 +772,11 @@ fn merge_search_results(
         // nela; a anotação do candidato online da mesma consulta é
         // só o reforço (é o que a mescla do #102 fazia, e segue
         // valendo para linhas antigas anotáveis).
-        let mbid = t
-            .mbid
-            .clone()
-            .or_else(|| mbid_by_id.get(t.id.as_str()).map(|m| m.to_string()));
+        let mbid = t.mbid.clone().or_else(|| {
+            mbid_by_normalized_id
+                .get(&db::strip_accents(&t.id))
+                .map(|m| m.to_string())
+        });
         results.push(TrackSearchResult {
             id: t.id,
             artist: t.artist,
@@ -780,7 +793,14 @@ fn merge_search_results(
         if results.len() >= limit {
             break;
         }
-        if results.iter().any(|r| r.id == c.id) {
+        // Ticket #111: o candidato é duplicata se alguma linha já
+        // presente (local ou online anterior) tem o mesmo id
+        // normalizado — acento/caixa não criam faixa nova.
+        let normalized = db::strip_accents(&c.id);
+        if results
+            .iter()
+            .any(|r| db::strip_accents(&r.id) == normalized)
+        {
             continue;
         }
         results.push(TrackSearchResult {
