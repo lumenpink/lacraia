@@ -395,7 +395,13 @@ jobs:
       - name: "Publish Site, APKs & Binaries Atomically Under Unified Version"
         id: pub
         env:
-          GAMBI_2LP_IN_TOKEN: ${{ secrets.GAMBI_2LP_IN_TOKEN }}
+          # Segredo por função (decisão da Lumen, 2026-12-23,
+          # lacraia#115): o publish usa o token de escopo de pacotes
+          # (gambi-lumen-packages), nunca um token combinado. O cccp
+          # resolve o token da forja pela variável de provedor
+          # FORGEJO_TOKEN (fallback do resolve_token_for_host), então
+          # é por ela que o segredo chega ao passo.
+          FORGEJO_TOKEN: ${{ secrets.GAMBI_PACKAGES_TOKEN }}
           VERSION: ${{ needs.deploy-banca.outputs.version }}
         run: |
           # Desacoplamento (lacraia#115): sem as variáveis da forja,
@@ -475,7 +481,11 @@ jobs:
     container:
       image: ghcr.io/lumenpink/gost-ci-wasm:latest
     env:
-      GAMBI_2LP_IN_TOKEN: ${{ secrets.GAMBI_2LP_IN_TOKEN }}
+      # Segredo por função (decisão da Lumen, 2026-12-23,
+      # lacraia#115): o version-bump escreve no repositório da forja
+      # (branch de bump + PR + merge), então usa o token de escopo de
+      # repositório (gambi-lumen-repo), distinto do de pacotes.
+      GAMBI_REPO_TOKEN: ${{ secrets.GAMBI_REPO_TOKEN }}
       # Coordenadas da forja por variáveis do repo (lacraia#115):
       # sem elas, o job pula como verde.
       FORGE_URL: ${{ vars.FORGE_URL }}
@@ -520,16 +530,16 @@ jobs:
           # Sonda de credencial ANTES de qualquer escrita: sem o
           # token da forja válido, o job morre ruidoso aqui
           # (ERR_BUMP_PUSH) e nada é publicado sem bump (gost#87).
-          if [ -z "${GAMBI_2LP_IN_TOKEN:-}" ]; then
-            echo "❌ ERRO CRÍTICO (ERR_BUMP_PUSH): secret GAMBI_2LP_IN_TOKEN não configurado no repo do GitHub; bump não entregue." >&2
+          if [ -z "${GAMBI_REPO_TOKEN:-}" ]; then
+            echo "❌ ERRO CRÍTICO (ERR_BUMP_PUSH): secret GAMBI_REPO_TOKEN não configurado no repo do GitHub; bump não entregue." >&2
             exit 1
           fi
-          code="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: token ${GAMBI_2LP_IN_TOKEN}" "${API_ROOT}/user" || true)"
+          code="$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: token ${GAMBI_REPO_TOKEN}" "${API_ROOT}/user" || true)"
           if [ "$code" != "200" ]; then
             echo "❌ ERRO CRÍTICO (ERR_BUMP_PUSH): o token da esteira não respondeu na API da forja (HTTP $code); bump não entregue." >&2
             exit 1
           fi
-          FORGE_TOKEN="$GAMBI_2LP_IN_TOKEN"
+          FORGE_TOKEN="$GAMBI_REPO_TOKEN"
           FORGE_LOGIN="$(curl -s -H "Authorization: token ${FORGE_TOKEN}" "${API_ROOT}/user" | sed -n 's/.*"login"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
           if [ -z "$FORGE_LOGIN" ]; then
             echo "❌ ERRO CRÍTICO (ERR_BUMP_PUSH): não foi possível ler o login do ator na API da forja." >&2

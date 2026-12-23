@@ -102,10 +102,17 @@ tem acesso a essa API (403):
 - Variáveis: `FORGE_URL` (`https://gambi.2lp.in`), `FORGE_REPO`
   (`lumen/lacraia`), `GOSSNAB_URL` (`https://gossnab.2lp.in`),
   `GOSSNAB_AUDIENCE` (`gossnab.2lp.in`).
-- Segredo: `GAMBI_2LP_IN_TOKEN` — o mesmo token da forja que o
-  `publish` e o `version-bump` usam pra falar com a Gambi a partir do
-  GitHub. É o **único** segredo do workflow; o notify é OIDC, sem
-  segredo.
+- Segredos, **um por função** (decisão da Lumen, 2026-12-23,
+  lacraia#115 — nada de token combinado com escopos somados):
+  - `GAMBI_REPO_TOKEN` — token de escopo de repositório
+    (`gambi-lumen-repo`). Só o job `version-bump` usa: é ele que
+    empurra a branch de bump e abre/mergeia o PR na forja.
+  - `GAMBI_PACKAGES_TOKEN` — token de escopo de pacotes
+    (`gambi-lumen-packages`). Só o job `publish` usa, exposto ao
+    passo como `FORGEJO_TOKEN`: é a variável de provedor que o
+    `cccp package upload` aceita ao resolver o token da forja.
+  - O notify é OIDC, sem segredo. Não existe mais segredo único
+    compartilhado entre jobs.
 
 Comportamento sem o provisionamento: `publish` e `version-bump`
 pulam como verde (nada é publicado nem bumpado) e o `notify` nem é

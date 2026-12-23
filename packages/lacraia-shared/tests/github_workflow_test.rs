@@ -156,17 +156,29 @@ fn test_github_workflow_carries_delivery_and_notify() {
         assert!(content.contains(needle), "notify deve conter '{needle}'");
     }
 
-    // O único segredo do workflow é o token da forja do publish/bump;
-    // o notify é OIDC e não usa segredo nenhum.
+    // Segredos separados por função (decisão da Lumen, 2026-12-23,
+    // lacraia#115): publish usa o token de pacotes, version-bump o de
+    // repositório; nada de segredo único combinado. O notify é OIDC
+    // e não usa segredo nenhum.
     let total_secrets = content.matches("secrets.").count();
-    let forge_token = content.matches("secrets.GAMBI_2LP_IN_TOKEN").count();
-    assert!(
-        forge_token >= 1,
-        "publish/version-bump devem usar secrets.GAMBI_2LP_IN_TOKEN"
+    let packages_token = content.matches("secrets.GAMBI_PACKAGES_TOKEN").count();
+    let repo_token = content.matches("secrets.GAMBI_REPO_TOKEN").count();
+    assert_eq!(
+        packages_token, 1,
+        "publish deve usar secrets.GAMBI_PACKAGES_TOKEN (uma única vez)"
     );
     assert_eq!(
-        total_secrets, forge_token,
-        "todo 'secrets.' do workflow deve ser GAMBI_2LP_IN_TOKEN (notify é OIDC, sem segredo)"
+        repo_token, 1,
+        "version-bump deve usar secrets.GAMBI_REPO_TOKEN (uma única vez)"
+    );
+    assert!(
+        !content.contains("secrets.GAMBI_2LP_IN_TOKEN"),
+        "o segredo único GAMBI_2LP_IN_TOKEN não pode voltar ao workflow"
+    );
+    assert_eq!(
+        total_secrets,
+        packages_token + repo_token,
+        "todo 'secrets.' do workflow deve ser um dos dois segredos por função (notify é OIDC, sem segredo)"
     );
 }
 
