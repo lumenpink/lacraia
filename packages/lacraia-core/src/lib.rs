@@ -752,11 +752,7 @@ fn merge_search_results(
 ) -> Vec<TrackSearchResult> {
     let mbid_by_normalized_id: std::collections::HashMap<String, &str> = online
         .iter()
-        .filter_map(|c| {
-            c.mbid
-                .as_deref()
-                .map(|m| (db::strip_accents(&c.id), m))
-        })
+        .filter_map(|c| c.mbid.as_deref().map(|m| (db::strip_accents(&c.id), m)))
         .collect();
 
     let mut results: Vec<TrackSearchResult> = Vec::new();
@@ -1709,11 +1705,7 @@ mod tests {
     #[test]
     fn merge_search_results_merges_ids_differing_only_by_accents() {
         let uuid = "22222222-2222-4222-8222-222222222222";
-        let mut local = local_track(
-            "chico buarque:construcao",
-            "Chico Buarque",
-            "Construção",
-        );
+        let mut local = local_track("chico buarque:construcao", "Chico Buarque", "Construção");
         local.cached_path = Some("/cache/chico_buarque_construcao.webm".to_string());
         let results = merge_search_results(
             vec![local],
@@ -1764,11 +1756,7 @@ mod tests {
     #[test]
     fn merge_search_results_merges_accented_local_with_unaccented_online() {
         let uuid = "22222222-2222-4222-8222-222222222222";
-        let mut local = local_track(
-            "chico buarque:construção",
-            "Chico Buarque",
-            "Construção",
-        );
+        let mut local = local_track("chico buarque:construção", "Chico Buarque", "Construção");
         local.cached_path = Some("/cache/chico_buarque_construção.webm".to_string());
         let results = merge_search_results(
             vec![local],
