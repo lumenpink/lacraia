@@ -733,18 +733,26 @@ pub async fn handle_cabin_info(
 /// da busca, propagando o `mbid` do provedor (ticket #102):
 ///
 /// - candidato online novo entra com o seu `mbid`;
-/// - faixa local que o provedor também retornou (mesmo id) é
+/// - faixa local que o provedor também retornou (mesma faixa) é
 ///   anotada com o `mbid` dele, sem duplicar;
 /// - nada é inventado: sem resultado local nem online, a lista é
 ///   vazia — a faixa sintética `Tripulação: <termo>` não existe mais.
+///
+/// "Mesma faixa" é casamento por id **normalizado** (ticket #111):
+/// sem acentos e em caixa baixa, por `db::strip_accents` — a
+/// normalização canônica do projeto, a mesma do resolver e da busca
+/// normalizada no banco. Sem ela, o id local sem acento
+/// (`chico buarque:construcao`, como nasceu em bancos antigos) e o
+/// id online acentuado (`chico buarque:construção`) viravam duas
+/// linhas para a mesma música.
 fn merge_search_results(
     local: Vec<TrackRecord>,
     online: Vec<similarity::SimilarityCandidate>,
     limit: usize,
 ) -> Vec<TrackSearchResult> {
-    let mbid_by_id: std::collections::HashMap<&str, &str> = online
+    let mbid_by_normalized_id: std::collections::HashMap<String, &str> = online
         .iter()
-        .filter_map(|c| c.mbid.as_deref().map(|m| (c.id.as_str(), m)))
+        .filter_map(|c| c.mbid.as_deref().map(|m| (db::strip_accents(&c.id), m)))
         .collect();
 
     let mut results: Vec<TrackSearchResult> = Vec::new();
@@ -760,10 +768,11 @@ fn merge_search_results(
         // nela; a anotação do candidato online da mesma consulta é
         // só o reforço (é o que a mescla do #102 fazia, e segue
         // valendo para linhas antigas anotáveis).
-        let mbid = t
-            .mbid
-            .clone()
-            .or_else(|| mbid_by_id.get(t.id.as_str()).map(|m| m.to_string()));
+        let mbid = t.mbid.clone().or_else(|| {
+            mbid_by_normalized_id
+                .get(&db::strip_accents(&t.id))
+                .map(|m| m.to_string())
+        });
         results.push(TrackSearchResult {
             id: t.id,
             artist: t.artist,
@@ -780,7 +789,14 @@ fn merge_search_results(
         if results.len() >= limit {
             break;
         }
-        if results.iter().any(|r| r.id == c.id) {
+        // Ticket #111: o candidato é duplicata se alguma linha já
+        // presente (local ou online anterior) tem o mesmo id
+        // normalizado — acento/caixa não criam faixa nova.
+        let normalized = db::strip_accents(&c.id);
+        if results
+            .iter()
+            .any(|r| db::strip_accents(&r.id) == normalized)
+        {
             continue;
         }
         results.push(TrackSearchResult {
@@ -1680,6 +1696,116 @@ mod tests {
         );
         assert_eq!(results.len(), 1, "candidato repetido não duplica");
         assert_eq!(results[0].mbid.as_deref(), Some(uuid));
+    }
+
+    /// Aceite #111.1: local `chico buarque:construcao` × online
+    /// `chico buarque:construção` são a MESMA faixa — a mescla
+    /// devolve uma linha só, com o id local (o que aponta pro
+    /// cache), o `mbid` do candidato online e `cached` preservado.
+    #[test]
+    fn merge_search_results_merges_ids_differing_only_by_accents() {
+        let uuid = "22222222-2222-4222-8222-222222222222";
+        let mut local = local_track("chico buarque:construcao", "Chico Buarque", "Construção");
+        local.cached_path = Some("/cache/chico_buarque_construcao.webm".to_string());
+        let results = merge_search_results(
+            vec![local],
+            vec![mb_candidate(
+                "chico buarque:construção",
+                "Chico Buarque",
+                "Construção",
+                uuid,
+            )],
+            10,
+        );
+        assert_eq!(results.len(), 1, "acento só não pode duplicar a linha");
+        assert_eq!(results[0].id, "chico buarque:construcao");
+        assert_eq!(results[0].mbid.as_deref(), Some(uuid));
+        assert!(results[0].cached, "a linha mesclada é a local, cacheada");
+    }
+
+    /// Aceite #111.1 (caixa): a divergência pode ser só de caixa —
+    /// id online com maiúsculas casa com o local normalizado.
+    #[test]
+    fn merge_search_results_merges_ids_differing_only_by_case() {
+        let uuid = "22222222-2222-4222-8222-222222222222";
+        let results = merge_search_results(
+            vec![local_track(
+                "chico buarque:construcao",
+                "Chico Buarque",
+                "Construção",
+            )],
+            vec![mb_candidate(
+                "Chico Buarque:Construção",
+                "Chico Buarque",
+                "Construção",
+                uuid,
+            )],
+            10,
+        );
+        assert_eq!(results.len(), 1, "caixa só não pode duplicar a linha");
+        assert_eq!(results[0].id, "chico buarque:construcao");
+        assert_eq!(results[0].mbid.as_deref(), Some(uuid));
+    }
+
+    /// Aceite #111.1 (espelho): a divergência também ocorre ao
+    /// contrário — local gravada com o id acentuado (como o
+    /// provedor persiste desde o #114) × online sem acento. A
+    /// normalização é dos DOIS lados: uma linha só, id local
+    /// preservado. (Cobertura aberta pela mutação manual da ph7:
+    /// o mutante que normalizava um lado só sobrevivia sem ela.)
+    #[test]
+    fn merge_search_results_merges_accented_local_with_unaccented_online() {
+        let uuid = "22222222-2222-4222-8222-222222222222";
+        let mut local = local_track("chico buarque:construção", "Chico Buarque", "Construção");
+        local.cached_path = Some("/cache/chico_buarque_construção.webm".to_string());
+        let results = merge_search_results(
+            vec![local],
+            vec![mb_candidate(
+                "chico buarque:construcao",
+                "Chico Buarque",
+                "Construção",
+                uuid,
+            )],
+            10,
+        );
+        assert_eq!(results.len(), 1, "a mescla normaliza os dois lados");
+        assert_eq!(results[0].id, "chico buarque:construção");
+        assert_eq!(results[0].mbid.as_deref(), Some(uuid));
+        assert!(results[0].cached);
+    }
+
+    /// Aceite #111.2: ids que diferem além de acento/caixa são
+    /// faixas diferentes e continuam em linhas separadas — a
+    /// normalização não vira fuzzy.
+    #[test]
+    fn merge_search_results_keeps_genuinely_different_ids_separate() {
+        let results = merge_search_results(
+            vec![local_track(
+                "chico buarque:construcao",
+                "Chico Buarque",
+                "Construção",
+            )],
+            vec![
+                mb_candidate(
+                    "chico buarque:apesar de voce",
+                    "Chico Buarque",
+                    "Apesar de Você",
+                    "33333333-3333-4333-8333-333333333333",
+                ),
+                mb_candidate(
+                    "elis regina:aguas de marco",
+                    "Elis Regina",
+                    "Águas de Março",
+                    "44444444-4444-4444-8444-444444444444",
+                ),
+            ],
+            10,
+        );
+        assert_eq!(results.len(), 3);
+        assert!(results
+            .iter()
+            .any(|r| r.id == "chico buarque:apesar de voce"));
+        assert!(results.iter().any(|r| r.id == "elis regina:aguas de marco"));
     }
 
     /// Aceite #102.3: sem resultado local nem online, o merge devolve
