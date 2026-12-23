@@ -1682,6 +1682,93 @@ mod tests {
         assert_eq!(results[0].mbid.as_deref(), Some(uuid));
     }
 
+    /// Aceite #111.1: local `chico buarque:construcao` × online
+    /// `chico buarque:construção` são a MESMA faixa — a mescla
+    /// devolve uma linha só, com o id local (o que aponta pro
+    /// cache), o `mbid` do candidato online e `cached` preservado.
+    #[test]
+    fn merge_search_results_merges_ids_differing_only_by_accents() {
+        let uuid = "22222222-2222-4222-8222-222222222222";
+        let mut local = local_track(
+            "chico buarque:construcao",
+            "Chico Buarque",
+            "Construção",
+        );
+        local.cached_path = Some("/cache/chico_buarque_construcao.webm".to_string());
+        let results = merge_search_results(
+            vec![local],
+            vec![mb_candidate(
+                "chico buarque:construção",
+                "Chico Buarque",
+                "Construção",
+                uuid,
+            )],
+            10,
+        );
+        assert_eq!(results.len(), 1, "acento só não pode duplicar a linha");
+        assert_eq!(results[0].id, "chico buarque:construcao");
+        assert_eq!(results[0].mbid.as_deref(), Some(uuid));
+        assert!(results[0].cached, "a linha mesclada é a local, cacheada");
+    }
+
+    /// Aceite #111.1 (caixa): a divergência pode ser só de caixa —
+    /// id online com maiúsculas casa com o local normalizado.
+    #[test]
+    fn merge_search_results_merges_ids_differing_only_by_case() {
+        let uuid = "22222222-2222-4222-8222-222222222222";
+        let results = merge_search_results(
+            vec![local_track(
+                "chico buarque:construcao",
+                "Chico Buarque",
+                "Construção",
+            )],
+            vec![mb_candidate(
+                "Chico Buarque:Construção",
+                "Chico Buarque",
+                "Construção",
+                uuid,
+            )],
+            10,
+        );
+        assert_eq!(results.len(), 1, "caixa só não pode duplicar a linha");
+        assert_eq!(results[0].id, "chico buarque:construcao");
+        assert_eq!(results[0].mbid.as_deref(), Some(uuid));
+    }
+
+    /// Aceite #111.2: ids que diferem além de acento/caixa são
+    /// faixas diferentes e continuam em linhas separadas — a
+    /// normalização não vira fuzzy.
+    #[test]
+    fn merge_search_results_keeps_genuinely_different_ids_separate() {
+        let results = merge_search_results(
+            vec![local_track(
+                "chico buarque:construcao",
+                "Chico Buarque",
+                "Construção",
+            )],
+            vec![
+                mb_candidate(
+                    "chico buarque:apesar de voce",
+                    "Chico Buarque",
+                    "Apesar de Você",
+                    "33333333-3333-4333-8333-333333333333",
+                ),
+                mb_candidate(
+                    "elis regina:aguas de marco",
+                    "Elis Regina",
+                    "Águas de Março",
+                    "44444444-4444-4444-8444-444444444444",
+                ),
+            ],
+            10,
+        );
+        assert_eq!(results.len(), 3);
+        assert!(results
+            .iter()
+            .any(|r| r.id == "chico buarque:apesar de voce"));
+        assert!(results.iter().any(|r| r.id == "elis regina:aguas de marco"));
+    }
+
     /// Aceite #102.3: sem resultado local nem online, o merge devolve
     /// vazio — a faixa sintética da Tripulação não nasce aqui.
     #[test]
