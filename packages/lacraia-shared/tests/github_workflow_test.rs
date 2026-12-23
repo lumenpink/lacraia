@@ -128,10 +128,7 @@ fn test_github_workflow_carries_delivery_and_notify() {
         "vars.FORGE_URL",
         "vars.FORGE_REPO",
     ] {
-        assert!(
-            content.contains(needle),
-            "publish deve conter '{needle}'"
-        );
+        assert!(content.contains(needle), "publish deve conter '{needle}'");
     }
 
     // version-bump: a versão avança pelo cccp, nunca à mão.
@@ -151,10 +148,7 @@ fn test_github_workflow_carries_delivery_and_notify() {
         "vars.GOSSNAB_AUDIENCE",
         "/api/v1/webhooks/github",
     ] {
-        assert!(
-            content.contains(needle),
-            "notify deve conter '{needle}'"
-        );
+        assert!(content.contains(needle), "notify deve conter '{needle}'");
     }
 
     // O único segredo do workflow é o token da forja do publish/bump;
