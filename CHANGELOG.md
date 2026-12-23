@@ -6,6 +6,15 @@ commits e tickets da Gambi. Não inventar retroativamente.
 
 ## Não lançado
 
+- Esteira migrada por inteiro pro GitHub (ticket #115, absorvendo
+  o #107): `.github/workflows/ci.yml` é agora o workflow único —
+  checks, build multiarch pra Banca, build dos APKs com o core
+  nativo embarcado, publicação pros Generic Packages da Gambi sob a
+  versão canônica, bump de versão pelo cccp e notify `ci_ready` pro
+  Gossnab com autenticação OIDC (sem segredo). O workflow da forja
+  foi removido: nenhum job roda no runner local, nem como
+  publicador; casa só entrega, via Kombinat. Contrato novo em
+  `docs/ci-e-espelho-github.md`.
 - Resultado de busca é sempre MusicBrainz (ticket #114): a prova
   (`mbid`) agora é persistida em `tracks` na entrada e o resultado
   local a devolve gravada — busca offline de faixa cacheada

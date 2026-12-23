@@ -1,8 +1,9 @@
 # Publicação: site-bundle e versão de publicação — La Craia
 
 Spec permanente da perna de publicação da CI (jobs `deploy-banca`,
-`deploy-apk` e `publish` de `.forgejo/workflows/ci.yml`), aplicada por
-lacraia#98. Complementa `docs/versao-canonica-apk.md` (lacraia#104):
+`deploy-apk` e `publish` de `.github/workflows/ci.yml` — workflow
+único desde o lacraia#115; o contrato de esteira vive em
+`docs/ci-e-espelho-github.md`), aplicada por lacraia#98. Complementa `docs/versao-canonica-apk.md` (lacraia#104):
 lá o carimbo **dentro** dos artefatos; aqui, a versão **de publicação**
 e a montagem do pacote do site.
 

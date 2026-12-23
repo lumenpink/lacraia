@@ -45,9 +45,9 @@ fn test_cargo_toml_declares_canonical_lacraia_binary() {
 #[test]
 fn test_ci_workflow_packages_lacraia_binary() {
     let repo_root = get_repo_root();
-    let ci_yaml_path = repo_root.join(".forgejo/workflows/ci.yml");
+    let ci_yaml_path = repo_root.join(".github/workflows/ci.yml");
     let ci_content =
-        fs::read_to_string(&ci_yaml_path).expect("Leitura de .forgejo/workflows/ci.yml");
+        fs::read_to_string(&ci_yaml_path).expect("Leitura de .github/workflows/ci.yml");
 
     assert!(
         ci_content.contains("-C target/x86_64-unknown-linux-musl/release lacraia"),

@@ -212,19 +212,22 @@ else
     FAILURES=$((FAILURES + 1))
 fi
 
-# 10. Verificar automação de publicação no R2 e dispatch da Banca no CI
-echo -n "-> 10. Verificando R2 (twolp-bucket) e dispatch da Banca no CI... "
-CI_WORKFLOW="$REPO_ROOT/.forgejo/workflows/ci.yml"
+# 10. Verificar a delegação de CD ao Kombinat no CI (spec-81, lacraia#115):
+# a CI publica via cccp package upload e NÃO fala direto com R2 nem
+# despacha outra esteira — quem entrega é o Kombinat, via Gossnab.
+echo -n "-> 10. Verificando delegação ao Kombinat (cccp package upload, sem R2 direto)... "
+CI_WORKFLOW="$REPO_ROOT/.github/workflows/ci.yml"
 if [ -f "$CI_WORKFLOW" ]; then
-    if grep -q "twolp-bucket" "$CI_WORKFLOW" && \
-       (grep -q "https://gambi.2lp.in/api/v1/repos/lumen/banca/actions/workflows/ci.yml/dispatches" "$CI_WORKFLOW" || grep -q "https://codeberg.org/api/v1/repos/lumenpink/banca/actions/workflows/ci.yml/dispatches" "$CI_WORKFLOW"); then
-        echo "✅ OK (R2 e dispatch configurados no CI)"
+    if grep -q "cccp package upload" "$CI_WORKFLOW" && \
+       ! grep -q "twolp-bucket" "$CI_WORKFLOW" && \
+       ! grep -q "actions/workflows/ci.yml/dispatches" "$CI_WORKFLOW"; then
+        echo "✅ OK (publicação delegada configurada no CI)"
     else
-        echo "❌ FALHOU (R2 twolp-bucket ou dispatch da banca ausentes no CI)"
+        echo "❌ FALHOU (cccp package upload ausente ou CD direto presente no CI)"
         FAILURES=$((FAILURES + 1))
     fi
 else
-    echo "❌ FALHOU (.forgejo/workflows/ci.yml ausente)"
+    echo "❌ FALHOU (.github/workflows/ci.yml ausente)"
     FAILURES=$((FAILURES + 1))
 fi
 
@@ -271,15 +274,15 @@ if [ -f "$CI_WORKFLOW" ]; then
     if grep -q "deploy-apk" "$CI_WORKFLOW" && \
        grep -q "gost-ci-android" "$CI_WORKFLOW" && \
        grep -q "gradlew assembleRelease" "$CI_WORKFLOW" && \
-       grep -q "twolp-bucket/lacraia.apk" "$CI_WORKFLOW" && \
-       grep -q "twolp-bucket/simbiotyka.apk" "$CI_WORKFLOW"; then
-        echo "✅ OK (job deploy-apk configurado no CI com compilação e publicação R2)"
+       grep -q "check-apk-version.sh dist/lacraia.apk in.twolp.lacraia.app" "$CI_WORKFLOW" && \
+       grep -q "check-apk-version.sh dist/simbiotyka.apk in.twolp.lacraia.simbiotyka" "$CI_WORKFLOW"; then
+        echo "✅ OK (job deploy-apk configurado no CI com compilação e versão canônica)"
     else
         echo "❌ FALHOU (job deploy-apk ausente ou incompleto no CI)"
         FAILURES=$((FAILURES + 1))
     fi
 else
-    echo "❌ FALHOU (.forgejo/workflows/ci.yml ausente)"
+    echo "❌ FALHOU (.github/workflows/ci.yml ausente)"
     FAILURES=$((FAILURES + 1))
 fi
 
