@@ -20,6 +20,17 @@ commits e tickets da Gambi. Não inventar retroativamente.
   do que foi apagado gravado no banco (`system_settings`) — fail
   fast anti-legado, sem revalidação. O portão MusicBrainz da fila
   não mudou: sem prova, `400 MUSICBRAINZ_REQUIRED`.
+- Mescla de busca reconhece a mesma faixa quando o id difere só
+  por acento ou caixa (ticket #111): `merge_search_results` casa
+  faixa local com candidato online pela forma normalizada do id
+  (`db::strip_accents`, a normalização canônica do projeto) — a
+  busca não devolve mais duas linhas para a mesma música quando o
+  id local é `chico buarque:construcao` e o online é
+  `chico buarque:construção`. A linha resultante é uma só, com o
+  id local preservado e o `mbid` do candidato online; ids que
+  diferem além de acento/caixa seguem separados. Na suíte e2e,
+  'Construção' voltou ao repertório dos cenários de busca, fila e
+  ciclo de vida.
 - Identidade de pacote do delivery corrigida (ticket #112): o
   `app_id` da frente `[mobile]` do `.gost/delivery.toml` volta a ser
   `in.twolp.lacraia.app`, idêntico ao `applicationId` do app Android —
