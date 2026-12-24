@@ -477,7 +477,7 @@ jobs:
     name: "Version Bump pós-merge (cccp)"
     if: github.server_url == 'https://github.com' && github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    needs: [test]
+    needs: [publish]
     container:
       image: ghcr.io/lumenpink/gost-ci-wasm:latest
     env:

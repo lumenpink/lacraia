@@ -1,6 +1,6 @@
 {
   "name": "lacraia-e2e-tests",
-  "version": "0.2.0-dev.429+20261223.b969c90",
+  "version": "0.2.0-dev.432+20261223.be8f5e6",
   "private": true,
   "type": "module",
   "scripts": {
